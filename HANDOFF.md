@@ -18,3 +18,5 @@
 - CMake VERSION: `（CMakeLists.txt なし）`
 - Git管理: なし（直近更新ファイル上位5件）:
 <!-- AUTO-SNAPSHOT-END -->
+
+- 2026-12-17 追記（Claude）：v0.1.2 を GitHub Release v0.1.2 で公開（Mac pkg/zip、Windows exe/zip は Actions 成功）。サイトに掲載済み。次：DAW 実機（サイドチェイン・複数インスタンス）と Windows 実機の確認。
