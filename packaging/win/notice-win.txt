@@ -1,0 +1,12 @@
+Mix Study Note - Windows
+
+[日本語]
+この Windows 版は、実機での動作確認ができていません（GitHub Actions の自動ビルドで作成）。
+動作しない・不安定な場合があります。不具合は GitHub の Issues でお知らせください。
+コード署名がないため、起動時に「Windows によって PC が保護されました」と出る場合は
+「詳細情報」→「実行」を選んでください。
+
+[English]
+This Windows build has NOT been tested on a real Windows machine (built automatically by GitHub Actions).
+It may not work or may be unstable. Please report problems via GitHub Issues.
+It is not code-signed: if "Windows protected your PC" appears, click "More info" -> "Run anyway".

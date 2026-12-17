@@ -1,0 +1,9 @@
+build/
+dist/
+*.bak
+*.log
+.DS_Store
+.backup-*/
+test/build/
+ref/
+test/shots/

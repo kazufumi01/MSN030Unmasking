@@ -1,0 +1,73 @@
+# Windows (VST3 + Standalone) をクラウドでビルドし、製品ごとにインストーラー(.exe)と手動用zipを作る
+# 「Actions」タブから手動実行。release_tag（例 v0.1.4）を入れると、そのReleaseに添付する（空ならテストビルドのみ）
+# 製品の一覧は下の PRODUCTS（ターゲット名|製品名|出力名）。インストーラー定義は packaging/win/<出力名>.iss
+name: Build Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '既存Releaseに添付する場合のタグ（例 v0.1.4）。空ならテストビルドのみ'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  PRODUCTS: "MSN030Unmasking|MSN030 Unmasking|MSN030-Unmasking"
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        shell: bash
+        run: |
+          V=$(sed -nE 's/^project\([A-Za-z0-9]+ VERSION ([0-9.]+)\).*/\1/p' CMakeLists.txt)
+          T="${{ inputs.release_tag }}"
+          if [[ -n "$T" && "${T#v}" != "$V" ]]; then echo "タグ $T と CMakeLists の VERSION $V が一致しません"; exit 1; fi
+          echo "VER=$V" >> $GITHUB_ENV
+      - name: Configure
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Package (installer + manual zip)
+        shell: pwsh
+        run: |
+          $utf8 = New-Object System.Text.UTF8Encoding($true)
+          New-Item -ItemType Directory -Force dist, build\win | Out-Null
+          foreach ($p in $env:PRODUCTS.Split(';')) {
+            $target, $name, $base = $p.Split('|')
+            $lic  = [IO.File]::ReadAllText("$PWD\packaging\mac\resources\license.txt").Replace('__NAME__', $name)
+            $howto = [IO.File]::ReadAllText("$PWD\packaging\manual\README-win.txt").Replace('__NAME__', $name)
+            [IO.File]::WriteAllText("$PWD\build\win\license.txt", $lic, $utf8)
+            & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$env:VER" "packaging\win\$base.iss"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            $art = "build\${target}_artefacts\Release"
+            $dir = "build\zip\$base-$env:VER-win64"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            Copy-Item -Recurse "$art\VST3\$name.vst3" $dir
+            Copy-Item "$art\Standalone\$name.exe" $dir
+            [IO.File]::WriteAllText("$PWD\$dir\license.txt", $lic, $utf8)
+            [IO.File]::WriteAllText("$PWD\$dir\HOW_TO_INSTALL.txt", $howto, $utf8)
+            Compress-Archive -Path $dir -DestinationPath "dist\$base-$env:VER-win64.zip" -Force
+          }
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*.exe
+            dist/*.zip
+      - name: Upload to release
+        if: ${{ inputs.release_tag != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ inputs.release_tag }}" dist/*.exe dist/*.zip --clobber -R "${{ github.repository }}"
