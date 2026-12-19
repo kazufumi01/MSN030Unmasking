@@ -48,12 +48,12 @@ struct GuideItem
 
 //==============================================================================
 // Track role (chosen per instance; "not set" = guide lamps that need a role are not shown).
-enum class Role { None = 0, Kick, Snare, HiHat, Bass, Vocal, Inst, Bus, Mix };
-constexpr int kNumRoles = 9;
+enum class Role { None = 0, Kick, Snare, HiHat, Bass, Vocal, Inst, Bus, Mix, DrumBus };   // append only: indices are saved in DAW sessions
+constexpr int kNumRoles = 10;
 inline const char* roleName (int r, bool ja)
 {
-    static const char* j[kNumRoles] { "未設定", "Kick", "Snare", "Hi-Hat", "Bass", "Vocal", "Inst", "Bus", "Mix" };
-    static const char* e[kNumRoles] { "Not set", "Kick", "Snare", "Hi-Hat", "Bass", "Vocal", "Inst", "Bus", "Mix" };
+    static const char* j[kNumRoles] { "未設定", "Kick", "Snare", "Hi-Hat", "Bass", "Vocal", "Inst", "Bus", "Mix", "ドラムバス（ループ）" };
+    static const char* e[kNumRoles] { "Not set", "Kick", "Snare", "Hi-Hat", "Bass", "Vocal", "Inst", "Bus", "Mix", "Drum Bus (Loop)" };
     return (ja ? j : e)[std::clamp (r, 0, kNumRoles - 1)];
 }
 /** Kick, Snare, Bass and Vocal sit in the centre by convention. */
