@@ -24,7 +24,8 @@ UnmaskingProcessor::UnmaskingProcessor()
 {
     modeA = (int) jpk::lab::ModePrefs::startMode (wrapperType == wrapperType_Standalone);
     uiState.setProperty ("mode", modeA.load(), nullptr);
-    slotIdx = unm_shared::acquire();
+    pairs.resize ((size_t) unm_shared::kSlots * (size_t) unm_shared::kSlots); pairGen.assign (pairs.size(), 0u);
+    slotIdx = unm_shared::acquire (this);
 }
 
 APVTS::ParameterLayout UnmaskingProcessor::createLayout()
@@ -91,6 +92,7 @@ void UnmaskingProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     inBuf.setSize (2, n); outBuf.setSize (2, n); aBuf.setSize (2, n); bBuf.setSize (2, n);
     monoA.assign ((size_t) n, 0.0f); monoBd = monoA; monoBw = monoA;
     for (auto* a : { &anA, &anBd, &anBw }) a->prepare (sr, 0.5);
+    anAf.prepare (sr); anBf.prepare (sr);   // not smoothed: a kick and a bass that take turns must not blur into one
     synth.prepare (sr); synth.setVariation (getStyle());
     computeCollisions();
     synth.setVariation (getStyle()); synth.resetPosition();
@@ -146,9 +148,17 @@ void UnmaskingProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     if (core == nullptr || n > inBuf.getNumSamples()) return;   // a bigger block than announced: stay safe and pass through
 
     const bool lessons = ! isMyMix();
+    {   // host transport (AUTO): when the DAW starts playing in Lessons, the demo stops and the input becomes TRACK
+        bool hp = false;
+        if (auto* ph = getPlayHead()) if (auto pos = ph->getPosition()) hp = pos->getIsPlaying();
+        hostPlaying = hp;
+        if (hp && ! hostWasPlaying.load() && lessons && autoSrc.load()) { playing = false; trackSrc = true; }
+        hostWasPlaying = hp;
+    }
+    const bool useDemo = lessons && ! trackSrc.load();
     const bool bypass = bypassed();
     if (lessons) bypassUsed = bypassUsed.load() || bypass;
-    if (lessons)
+    if (useDemo)
     {
         renderDemo (n);   // A in aBuf, B in bBuf (the demo replaces the input)
         if (! playing.load() && fade <= 0.0f) { buffer.clear(); return; }
@@ -166,7 +176,7 @@ void UnmaskingProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             {
                 const float* s0 = buffer.getReadPointer (c0); const float* s1 = buffer.getReadPointer (std::min (buffer.getNumChannels() - 1, c0 + (nsc > 1 ? 1 : 0)));
                 for (int i = 0; i < n; ++i) monoA[(size_t) i] = 0.5f * (s0[i] + s1[i]);
-                anA.push (monoA.data(), n); scActive = true;
+                anA.push (monoA.data(), n); anAf.push (monoA.data(), n); scActive = true;
             }
         }
     }
@@ -181,11 +191,12 @@ void UnmaskingProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     for (int i = 0; i < n; ++i) monoBw[(size_t) i] = 0.5f * (wl[i] + wr[i]);
     if (lessons) { auto* al = aBuf.getReadPointer (0); auto* ar = aBuf.getReadPointer (1); for (int i = 0; i < n; ++i) monoA[(size_t) i] = 0.5f * (al[i] + ar[i]); anA.push (monoA.data(), n); }
     anBd.push (monoBd.data(), n); anBw.push (monoBw.data(), n);
+    if (! lessons) anBf.push (monoBd.data(), n);
     for (int c = 0; c < 2; ++c) outBuf.addFrom (c, 0, aBuf, c, 0, n);
 
     pushLevels (n);
     sinceReading += n;
-    if (sinceReading >= (int) (sr * 0.05)) { sinceReading = 0; publish(); }
+    if (sinceReading >= (int) (sr * 0.05)) { publishDt = (double) sinceReading / sr; sinceReading = 0; publish(); }
 
     if (compareHeld.load() && ! bypass && ! lessons)   // the input, brought to the loudness of the output so that "louder" does not win
     {
@@ -260,8 +271,11 @@ void UnmaskingProcessor::publish()
     {
         auto& sl = unm_shared::slots()[(size_t) slotIdx];
         for (int i = 0; i < kPts; ++i) sl.pts[(size_t) i].store (r.bd[(size_t) i]);
-        sl.role.store (getRole()); sl.stamp.store (juce::Time::getMillisecondCounterHiRes());
+        sl.role.store (getRole()); sl.inDb.store (inRms.load());
+        for (int k = 0; k < unm_ov::kBands; ++k) sl.eb[(size_t) k].store ((float) anBf.energy (unm_ov::bandLo (k), unm_ov::bandHi (k)));
+        sl.stamp.store (juce::Time::getMillisecondCounterHiRes());
     }
+    if (! lessons) updateOverlap (r);
     const juce::SpinLock::ScopedTryLockType tl (readLock);
     if (tl.isLocked()) lastReading = r;
 }
@@ -328,6 +342,7 @@ void UnmaskingProcessor::renderDemo (int n)
     {
         synth.setVariation (styleA.load()); synth.resetPosition(); fade = 0.0f;
         for (auto* a : { &anA, &anBd, &anBw }) a->reset();
+        anAf.reset(); anBf.reset();
         msIn = msOut = msInSlow = msOutSlow = 0.0; lm.reset();
     }
     const auto& ms = mission();
@@ -435,7 +450,8 @@ void UnmaskingProcessor::setStateInformation (const void* data, int size)
     if (ui.isValid()) uiState.copyPropertiesFrom (ui, nullptr);
     const auto startMode = jpk::lab::ModePrefs::startMode (wrapperType == wrapperType_Standalone);
     modeA = (int) startMode; uiState.setProperty ("mode", (int) startMode, nullptr);
-    compareHeld = false; playing = false;
+    compareHeld = false; playing = false; trackSrc = false;
+    autoSrc = (bool) uiState.getProperty ("autoSrc", true);
     missionA = juce::jlimit (0, (int) um::missions().size() - 1, (int) uiState.getProperty ("mission", 0));
     styleA = juce::jlimit (0, StemSynth::kNumVariations - 1, (int) uiState.getProperty ("style", 0));
     refMode = (int) uiState.getProperty ("refMode", 0) == 1 ? 1 : 0; refSlot = -1;
@@ -444,3 +460,135 @@ void UnmaskingProcessor::setStateInformation (const void* data, int size)
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new UnmaskingProcessor(); }
+
+// ---- overlap (My Mix): this track against the reference, and every pair of instances --------------------------------------------------------
+void UnmaskingProcessor::updateOverlap (Reading& r)
+{
+    using namespace unm_shared;
+    const int mode = refMode.load();
+    if (mode == 0 || slotIdx < 0) return;
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    auto fresh = [&] (int j) { return j >= 0 && j < kSlots && slots()[(size_t) j].used.load() && now - slots()[(size_t) j].stamp.load() < 1500.0; };
+    float mine[unm_ov::kBands]; for (int k = 0; k < unm_ov::kBands; ++k) mine[k] = (float) anBf.energy (unm_ov::bandLo (k), unm_ov::bandHi (k));
+    auto toRegion = [] (const unm_ov::Region& g) { Reading::OvRegion o; o.lo = (float) g.lo; o.hi = (float) g.hi; o.degree = g.degree; return o; };
+    unm_ov::Region rg[unm_ov::kMaxRegions];
+    r.ovOn = true; r.nInst = 1;
+    if (mode == 1)
+    {
+        if (! scActive) { scPair.reset(); return; }
+        float other[unm_ov::kBands]; for (int k = 0; k < unm_ov::kBands; ++k) other[k] = (float) anAf.energy (unm_ov::bandLo (k), unm_ov::bandHi (k));
+        scPair.push (other, mine, publishDt);
+        r.ovReady = scPair.ready(); r.ovRoleRef = getScRole(); r.nInst = 2;
+        r.ovN = scPair.regions (rg, 3); for (int i = 0; i < r.ovN; ++i) r.ov[(size_t) i] = toRegion (rg[i]);
+        return;
+    }
+    // another instance: all pairs among the instances that are sounding now
+    int ids[kSlots], n = 0;
+    for (int j = 0; j < kSlots; ++j) if (j == slotIdx || fresh (j)) ids[n++] = j;
+    r.nInst = n;
+    auto eOf = [&] (int j, float* out) { if (j == slotIdx) { for (int k = 0; k < unm_ov::kBands; ++k) out[k] = mine[k]; } else for (int k = 0; k < unm_ov::kBands; ++k) out[k] = slots()[(size_t) j].eb[(size_t) k].load(); };
+    float ea[unm_ov::kBands], eb[unm_ov::kBands];
+    for (int x = 0; x < n; ++x)
+        for (int y = x + 1; y < n; ++y)
+        {
+            const int i = std::min (ids[x], ids[y]), j = std::max (ids[x], ids[y]);
+            auto& p = pairs[(size_t) (i * kSlots + j)];
+            const uint32_t g = slots()[(size_t) i].gen.load() * 131u + slots()[(size_t) j].gen.load();
+            if (pairGen[(size_t) (i * kSlots + j)] != g) { pairGen[(size_t) (i * kSlots + j)] = g; p.reset(); }   // either side was replaced: start again
+            eOf (i, ea); eOf (j, eb); p.push (ea, eb, publishDt);
+        }
+    const int ref = refSlot.load();
+    if (ref >= 0 && ref != slotIdx && fresh (ref))
+    {
+        auto& p = pairs[(size_t) (std::min (ref, slotIdx) * kSlots + std::max (ref, slotIdx))];
+        r.ovReady = p.ready(); r.ovRoleRef = slots()[(size_t) ref].role.load();
+        r.ovN = p.regions (rg, 3); for (int i = 0; i < r.ovN; ++i) r.ov[(size_t) i] = toRegion (rg[i]);
+    }
+    if (n >= 3)
+    {
+        Reading::OvPair best[3]; float sc[3] { 0, 0, 0 }; int nb = 0;
+        for (int x = 0; x < n; ++x)
+            for (int y = x + 1; y < n; ++y)
+            {
+                const int i = std::min (ids[x], ids[y]), j = std::max (ids[x], ids[y]);
+                unm_ov::Region one;
+                if (pairs[(size_t) (i * kSlots + j)].regions (&one, 1) < 1) continue;
+                Reading::OvPair o; o.slotX = i; o.slotY = j; o.roleX = slots()[(size_t) i].role.load(); o.roleY = slots()[(size_t) j].role.load();
+                o.genX = slots()[(size_t) i].gen.load(); o.genY = slots()[(size_t) j].gen.load(); o.reg = toRegion (one);
+                int at = nb < 3 ? nb : 3;   // insert sorted by score
+                for (int q = 0; q < std::min (nb, 3); ++q) if (one.score > sc[q]) { at = q; break; }
+                if (at >= 3) continue;
+                for (int q = 2; q > at; --q) { best[q] = best[q - 1]; sc[q] = sc[q - 1]; }
+                best[at] = o; sc[at] = one.score; nb = std::min (3, nb + 1);
+            }
+        r.nTop = nb; for (int i = 0; i < nb; ++i) r.top[(size_t) i] = best[i];
+    }
+}
+
+// ---- remote control -------------------------------------------------------------------------------------------------------------------------
+namespace
+{
+juce::String eqId (int band, int kind) { return kind == 0 ? pid::freq (band) : kind == 1 ? pid::gain (band) : pid::q (band); }
+UnmaskingProcessor* targetOf (int slot, uint32_t gen)   // call with registryLock() held
+{
+    if (slot < 0 || slot >= unm_shared::kSlots) return nullptr;
+    auto& s = unm_shared::slots()[(size_t) slot];
+    if (! s.used.load() || s.gen.load() != gen || s.proc == nullptr || ! s.proc->isMyMix()) return nullptr;
+    return s.proc;
+}
+}
+
+bool UnmaskingProcessor::remoteRead (int slot, uint32_t gen, EqValues& out)
+{
+    const juce::ScopedLock sl (unm_shared::registryLock());
+    auto* p = targetOf (slot, gen); if (p == nullptr) return false;
+    for (int b = 0; b < 4; ++b)
+    {
+        out.f[(size_t) b] = p->apvts.getRawParameterValue (pid::freq (b))->load();
+        out.g[(size_t) b] = p->apvts.getRawParameterValue (pid::gain (b))->load();
+        out.q[(size_t) b] = p->apvts.getRawParameterValue (pid::q (b))->load();
+    }
+    return true;
+}
+
+bool UnmaskingProcessor::remoteGesture (int slot, uint32_t gen, int band, int kind, bool begin)
+{
+    const juce::ScopedLock sl (unm_shared::registryLock());
+    auto* p = targetOf (slot, gen); if (p == nullptr || band < 0 || band > 3 || kind < 0 || kind > 2) return false;
+    if (auto* pr = p->apvts.getParameter (eqId (band, kind))) { if (begin) pr->beginChangeGesture(); else pr->endChangeGesture(); return true; }
+    return false;
+}
+
+bool UnmaskingProcessor::remoteSet (int slot, uint32_t gen, int band, int kind, float plain)
+{
+    const juce::ScopedLock sl (unm_shared::registryLock());
+    auto* p = targetOf (slot, gen); if (p == nullptr || band < 0 || band > 3 || kind < 0 || kind > 2) return false;
+    if (auto* pr = p->apvts.getParameter (eqId (band, kind))) { pr->setValueNotifyingHost (pr->convertTo0to1 (plain)); return true; }
+    return false;
+}
+
+bool UnmaskingProcessor::applyAdvice (int slot, uint32_t gen, double centreHz, float gainDb)
+{
+    EqValues v;
+    if (! remoteRead (slot, gen, v)) return false;
+    // the Peak band (2 or 3 on screen: index 1 or 2) whose centre is nearest to the overlap
+    int band = 1;
+    if (std::abs (std::log2 (v.f[2] / centreHz)) < std::abs (std::log2 (v.f[1] / centreHz))) band = 2;
+    undo = { true, slot, gen, band, v.f[(size_t) band], v.g[(size_t) band], v.q[(size_t) band],
+             "#" + juce::String (slot + 1) + " PEAK " + juce::String (band) };
+    const float vals[3] { (float) juce::jlimit (20.0, 20000.0, centreHz), juce::jlimit (-18.0f, 18.0f, gainDb), (float) kDefQ[band] };
+    bool ok = true;
+    for (int k = 0; k < 3; ++k) { ok = remoteGesture (slot, gen, band, k, true) && ok; ok = remoteSet (slot, gen, band, k, vals[k]) && ok; ok = remoteGesture (slot, gen, band, k, false) && ok; }
+    if (! ok) undo.valid = false;
+    return ok;
+}
+
+bool UnmaskingProcessor::undoApply()
+{
+    if (! undo.valid) return false;
+    const float vals[3] { undo.f, undo.g, undo.q };
+    bool ok = true;
+    for (int k = 0; k < 3; ++k) { ok = remoteGesture (undo.slot, undo.gen, undo.band, k, true) && ok; ok = remoteSet (undo.slot, undo.gen, undo.band, k, vals[k]) && ok; ok = remoteGesture (undo.slot, undo.gen, undo.band, k, false) && ok; }
+    undo.valid = false;
+    return ok;
+}

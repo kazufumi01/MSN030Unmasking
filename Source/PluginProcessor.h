@@ -8,6 +8,8 @@
 #include "MyMix.h"
 #include "StemSynth.h"
 #include "Missions.h"
+#include "Overlap.h"
+#include "Advice.h"
 
 namespace pid
 {
@@ -18,14 +20,49 @@ inline juce::String gain (int b) { return "g" + juce::String (b + 1); }
 inline juce::String q    (int b) { return "q" + juce::String (b + 1); }
 }
 
-// Spectra shared between MSN030 instances of the same plug-in binary in one process (Reference = "Instance"): each instance publishes its input spectrum (60 points).
+class UnmaskingProcessor;
+
+// Registry of the MSN030 instances of the same plug-in binary in one process. Each instance publishes its input spectrum (60 points) and its 1/3-octave band
+// energies (for the overlap finder), and can be reached by the others (Reference, remote control). Entering / leaving is done in the constructor / destructor
+// under registryLock(); every access to another instance's processor goes through that lock, so a destroyed one is never touched.
 namespace unm_shared
 {
 constexpr int kSlots = 16, kPts = 60;
-struct Slot { std::atomic<bool> used { false }; std::atomic<int> role { 0 }; std::atomic<double> stamp { 0.0 }; std::array<std::atomic<float>, kPts> pts; };
+struct Slot
+{
+    std::atomic<bool> used { false }; std::atomic<int> role { 0 }; std::atomic<double> stamp { 0.0 };
+    std::array<std::atomic<float>, kPts> pts;
+    std::array<std::atomic<float>, unm_ov::kBands> eb;   // band energy (linear), fast analyser
+    std::atomic<float> inDb { -90.0f };
+    std::atomic<uint32_t> gen { 0 };                      // changes every time the slot is taken, so a stale (slot, gen) is recognised
+    juce::String name;                                    // the host's track name, message thread only
+    UnmaskingProcessor* proc = nullptr;                   // guarded by registryLock()
+};
 inline std::array<Slot, kSlots>& slots() { static std::array<Slot, kSlots> s; return s; }
-inline int acquire() { for (int i = 0; i < kSlots; ++i) { bool e = false; if (slots()[(size_t) i].used.compare_exchange_strong (e, true)) { for (auto& p : slots()[(size_t) i].pts) p.store (-140.0f); slots()[(size_t) i].stamp = 0.0; return i; } } return -1; }
-inline void release (int i) { if (i >= 0) slots()[(size_t) i].used = false; }
+inline juce::CriticalSection& registryLock() { static juce::CriticalSection c; return c; }
+inline int acquire (UnmaskingProcessor* p)
+{
+    const juce::ScopedLock sl (registryLock());
+    for (int i = 0; i < kSlots; ++i)
+    {
+        auto& s = slots()[(size_t) i];
+        if (! s.used.load())
+        {
+            for (auto& x : s.pts) x.store (-140.0f);
+            for (auto& x : s.eb) x.store (0.0f);
+            s.stamp = 0.0; s.inDb = -90.0f; s.role = 0; s.name = {}; s.proc = p; s.gen.fetch_add (1); s.used = true;
+            return i;
+        }
+    }
+    return -1;
+}
+inline void release (int i)
+{
+    if (i < 0) return;
+    const juce::ScopedLock sl (registryLock());
+    auto& s = slots()[(size_t) i]; s.proc = nullptr; s.used = false; s.name = {};
+}
+inline int usedCount() { int n = 0; for (auto& s : slots()) if (s.used.load()) ++n; return n; }
 }
 
 class UnmaskingProcessor : public juce::AudioProcessor
@@ -33,6 +70,7 @@ class UnmaskingProcessor : public juce::AudioProcessor
 public:
     UnmaskingProcessor();
     ~UnmaskingProcessor() override { unm_shared::release (slotIdx); }
+    void updateTrackProperties (const TrackProperties& p) override { if (slotIdx >= 0 && p.name.has_value()) { const juce::ScopedLock sl (unm_shared::registryLock()); unm_shared::slots()[(size_t) slotIdx].name = *p.name; } }
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -59,7 +97,9 @@ public:
     jpk::lab::Mode getMode() const { return modeA.load() == 0 ? jpk::lab::Mode::MyMix : jpk::lab::Mode::Lessons; }
     bool isMyMix() const { return modeA.load() == 0; }
     void setMode (jpk::lab::Mode m);
-    int getRole() const { return (int) uiState.getProperty ("role", 0); }
+    int getRole() const { return juce::jlimit (0, jpk::lab::kNumRoles - 1, (int) uiState.getProperty ("role", 0)); }
+    int getScRole() const { return juce::jlimit (0, jpk::lab::kNumRoles - 1, (int) uiState.getProperty ("scRole", 0)); }   // role of the side-chain track (for the advice)
+    void setScRole (int r) { uiState.setProperty ("scRole", juce::jlimit (0, jpk::lab::kNumRoles - 1, r), nullptr); }
     void setRole (int r) { uiState.setProperty ("role", juce::jlimit (0, jpk::lab::kNumRoles - 1, r), nullptr); }
     std::vector<jpk::lab::GuideItem> guideItems() const;
     std::atomic<bool> compareHeld { false };
@@ -76,7 +116,12 @@ public:
     int getLevel() const { return jpk::lab::clampLevel ((int) uiState.getProperty ("level", 0)); }
     void setLevel (int l) { uiState.setProperty ("level", jpk::lab::clampLevel (l), nullptr); hasJudged = false; }
     bool isPlaying() const { return playing.load(); }
-    void setPlaying (bool p) { if (p && ! playing.load()) restartDemo = true; playing = p; }
+    bool isTrackSource() const { return trackSrc.load(); }
+    void setTrackSource (bool t) { if (t) playing = false; trackSrc = t; hasJudged = false; }
+    bool isAutoSource() const { return autoSrc.load(); }
+    void setAutoSource (bool a) { autoSrc = a; uiState.setProperty ("autoSrc", a, nullptr); }
+    bool isHostPlaying() const { return hostPlaying.load(); }
+    void setPlaying (bool p) { if (p) trackSrc = false; if (p && ! playing.load()) restartDemo = true; playing = p; }   // pressing PLAY means DEMO
     const um::Mission& mission() const { return um::missionAt (getMission()); }
     bool toolFree (const juce::String& id) const;   // false = locked by the mission (Lessons only)
     int bandOf (const juce::String& id) const { return id.length() == 2 && id[1] >= '1' && id[1] <= '4' ? id[1] - '1' : -1; }
@@ -110,6 +155,14 @@ public:
         bool hasA = false;
         int refKind = 0;               // My Mix: 0 none, 1 side-chain, 2 another instance
         int refSlot = -1;
+        // ---- My Mix overlap (frame-by-frame coincidence of the reference and this track) ----
+        struct OvRegion { float lo = 0.0f, hi = 0.0f, degree = 0.0f; };
+        struct OvPair { int slotX = -1, slotY = -1, roleX = 0, roleY = 0; uint32_t genX = 0, genY = 0; OvRegion reg; };   // slot -2 = the side-chain input
+        bool ovOn = false, ovReady = false;
+        int ovN = 0; std::array<OvRegion, 3> ov {};          // between this track and the reference, strongest first
+        int ovRoleRef = 0;
+        int nInst = 0;                                        // instances heard, this one included
+        int nTop = 0; std::array<OvPair, 3> top {};           // 3 or more instances: the biggest overlaps of all pairs
     };
     Reading reading() const { const juce::SpinLock::ScopedLockType sl (readLock); auto r = lastReading; if (! signalPresent()) { r.valid = false; } return r; }
     bool signalPresent() const { return inRms.load() > -70.0f; }
@@ -123,7 +176,27 @@ public:
     void setRef (int mode, int slot) { refMode = mode; refSlot = slot; uiState.setProperty ("refMode", mode == 1 ? 1 : 0, nullptr); }
     bool sideChainConnected() const { auto* b = getBus (true, 1); return b != nullptr && b->isEnabled(); }
     int mySlot() const { return slotIdx; }
-    juce::String slotName (int i) const { return "MSN030 #" + juce::String (i + 1) + " (" + juce::String::fromUTF8 (jpk::lab::roleName (unm_shared::slots()[(size_t) i].role.load(), isJapanese())) + ")"; }
+    /** "#2 Vocal" (+ the host's track name when the host gives it). Always English: it is a name on a button. */
+    static juce::String slotName (int i, bool withTrack = false)
+    {
+        auto& s = unm_shared::slots()[(size_t) i];
+        juce::String t = "#" + juce::String (i + 1) + " " + juce::String::fromUTF8 (jpk::lab::roleName (s.role.load(), false));
+        if (withTrack && s.name.isNotEmpty()) t << "  " << s.name;
+        return t;
+    }
+
+    // ---- remote control (My Mix): another instance's EQ, reached through the registry. All on the message thread. ----
+    struct EqValues { std::array<float, 4> f {}, g {}, q {}; };
+    static uint32_t slotGen (int i) { return i >= 0 ? unm_shared::slots()[(size_t) i].gen.load() : 0; }
+    /** false = the instance is gone (or not in My Mix). */
+    static bool remoteRead (int slot, uint32_t gen, EqValues& out);
+    static bool remoteGesture (int slot, uint32_t gen, int band, int kind, bool begin);   // kind 0 FREQ, 1 GAIN, 2 Q
+    static bool remoteSet (int slot, uint32_t gen, int band, int kind, float plain);
+    /** APPLY: a Peak band of the target (slot, or this one) gets Freq = centreHz, Gain = gainDb, Q = default. The old values are kept for undoApply(). */
+    bool applyAdvice (int slot, uint32_t gen, double centreHz, float gainDb);
+    bool canUndo() const { return undo.valid; }
+    bool undoApply();
+    juce::String undoLabel() const { return undo.label; }
     /** Where the overlap of the current mission and style is (found from the demo loops when the plug-in was prepared). */
     struct Span { double lo = 0.0, hi = 0.0; };
     Span collision() const { return collisions[(size_t) styleA.load()][(size_t) missionA.load()]; }
@@ -141,6 +214,13 @@ private:
 
     std::atomic<int> modeA { 0 }, missionA { 0 }, styleA { 0 }, refMode { 0 }, refSlot { -1 };
     int slotIdx = -1; bool scActive = false;
+    struct Undo { bool valid = false; int slot = -1; uint32_t gen = 0; int band = 0; float f = 0, g = 0, q = 0; juce::String label; } undo;
+    unm_ov::FastBands anAf, anBf;                    // unsmoothed band energies for the overlap finder
+    std::vector<unm_ov::Pair> pairs;                   // [i * kSlots + j], i < j
+    unm_ov::Pair scPair;
+    std::vector<uint32_t> pairGen;
+    double publishDt = 0.05;
+    void updateOverlap (Reading&);
     double sr = 48000.0;
     std::unique_ptr<jpk::eq::Core> core;
     jpk::LevelMatch lm;
@@ -154,6 +234,7 @@ private:
     std::vector<float> monoA, monoBd, monoBw;
     StemSynth synth;
     std::array<std::array<Span, 4>, StemSynth::kNumVariations> collisions {};
+    std::atomic<bool> trackSrc { false }, autoSrc { true }, hostPlaying { false }, hostWasPlaying { false };
     std::atomic<bool> playing { false }, restartDemo { false }, bypassUsed { false }, resetPending { false };
     float fade = 0.0f;
     jpk::lab::Progress progress { uiState, "MSN030Unmasking" };

@@ -27,6 +27,7 @@ static void shot (UnmaskingProcessor& p, const juce::File& f)
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
+    juce::Process::makeForegroundProcess();
     const juce::File dir (juce::File::getCurrentWorkingDirectory().getChildFile (argc > 1 ? argv[1] : "shots"));
     dir.createDirectory();
     auto& prefs = ZoomPrefs::file();
@@ -55,6 +56,75 @@ int main (int argc, char** argv)
         shot (p, dir.getChildFile ("lesson_3-3.png"));
         p.setMission (0); p.setLevel (2); run (p, 8.0);
         shot (p, dir.getChildFile ("lesson_3-1.png"));
+        p.setTrackSource (true); run (p, 1.0);
+        shot (p, dir.getChildFile ("lesson_track.png"));
+    }
+    {   // ---- My Mix with several instances (synthetic signals; the registry holds all of them in this process)
+        using R = jpk::lab::Role;
+        const double fs = 48000.0, twoPi = 6.283185307179586;
+        auto kick = [&] (double t) { const double ph = std::fmod (t, 0.5); const double env = ph < 0.25 ? std::exp (-ph / 0.06) : 0.0; return (float) (0.6 * env * (std::sin (twoPi * 60 * t) + 0.4 * std::sin (twoPi * 120 * t))); };
+        auto bass = [&] (double t) { const double ph = std::fmod (t, 0.5); const double f = std::min (1.0, std::min (ph, 0.25 - ph) / 0.008); return ph < 0.25 ? (float) (std::max (0.0, f) * (0.5 * std::sin (twoPi * 80 * t) + 0.2 * std::sin (twoPi * 160 * t))) : 0.0f; };
+        auto vox = [&] (double t) { return (float) (0.3 * std::sin (twoPi * 3000 * t) + 0.12 * std::sin (twoPi * 6000 * t) + 0.1 * std::sin (twoPi * 450 * t)); };
+        UnmaskingProcessor a, b, c; for (auto* p : { &a, &b, &c }) { p->setPlayConfigDetails (2, 2, fs, 512); p->prepareToPlay (fs, 512); }
+        a.setRole ((int) R::Kick); b.setRole ((int) R::Bass); c.setRole ((int) R::Vocal);
+        b.setRef (2, a.mySlot());
+        { juce::AudioBuffer<float> x (2, 512), y (2, 512), z (2, 512); juce::MidiBuffer midi; long n = 0;
+          for (int k = 0; k < (int) (12.0 * fs / 512); ++k)
+          { for (int i = 0; i < 512; ++i, ++n) { const double t = (double) n / fs; for (int ch = 0; ch < 2; ++ch) { x.setSample (ch, i, kick (t)); y.setSample (ch, i, bass (t)); z.setSample (ch, i, vox (t)); } }
+            a.processBlock (x, midi); b.processBlock (y, midi); c.processBlock (z, midi); } }
+        {   UnmaskingEditor ed (b); ed.setBounds (0, 0, UnmaskingView::kW, UnmaskingView::kH); ed.tickForSnapshot();
+            auto img = ed.createComponentSnapshot (ed.getLocalBounds(), true, 2.0f); auto f = dir.getChildFile ("ov_3inst.png"); f.deleteFile(); juce::FileOutputStream os (f); juce::PNGImageFormat().writeImageToStream (img, os); }
+        {   UnmaskingEditor ed (b); ed.setBounds (0, 0, UnmaskingView::kW, UnmaskingView::kH); ed.tickForSnapshot();
+            ed.previewRef (a.mySlot()); ed.tickForSnapshot();
+            auto img = ed.createComponentSnapshot (ed.getLocalBounds(), true, 2.0f); auto f = dir.getChildFile ("remote_ref.png"); f.deleteFile(); juce::FileOutputStream os (f); juce::PNGImageFormat().writeImageToStream (img, os);
+            ed.previewApply(); ed.tickForSnapshot();   // APPLY: the advice is put into a Peak band of Bass (this) -> the REF tab still shows Kick
+            auto img2 = ed.createComponentSnapshot (ed.getLocalBounds(), true, 2.0f); auto f2 = dir.getChildFile ("remote_apply.png"); f2.deleteFile(); juce::FileOutputStream os2 (f2); juce::PNGImageFormat().writeImageToStream (img2, os2); }
+        b.undoApply();
+        // side-by-side for the 2-instance view: drop the third
+        auto menuShot = [&] (UnmaskingProcessor& p, const juce::String& btnText, const char* name, bool refTab)
+        {
+            UnmaskingEditor ed (p); ed.setBounds (0, 0, UnmaskingView::kW, UnmaskingView::kH);
+            ed.addToDesktop (0); ed.setVisible (true); ed.tickForSnapshot();
+            std::function<juce::Button*(juce::Component*)> find = [&] (juce::Component* k) -> juce::Button*
+            {   if (auto* bt = dynamic_cast<juce::Button*> (k)) if (bt->isShowing() && bt->getButtonText().startsWith (btnText)) return bt;
+                for (auto* ch : k->getChildren()) if (auto* r = find (ch)) return r;
+                return nullptr; };
+            if (auto* btn = find (&ed))
+            {
+                auto base = ed.createComponentSnapshot (ed.getLocalBounds(), true, 2.0f);
+                btn->triggerClick();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (600);
+                std::printf ("%s: %d desktop windows\n", name, juce::Desktop::getInstance().getNumComponents());
+                for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
+                {   auto* w = juce::Desktop::getInstance().getComponent (i);
+                    std::printf ("  win %d: %dx%d\n", i, w->getWidth(), w->getHeight());
+                    if (w == &ed || w->getWidth() < 40) continue;
+                    auto m = w->createComponentSnapshot (w->getLocalBounds(), true, 2.0f);
+                    const auto bb = ed.getLocalArea (btn->getParentComponent(), btn->getBounds());
+                    juce::Graphics g (base); g.drawImageAt (m, bb.getX() * 2, refTab ? (bb.getY() - w->getHeight() - 4) * 2 : (bb.getBottom() + 2) * 2);
+                    break; }
+                juce::PopupMenu::dismissAllActiveMenus(); juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+                auto f = dir.getChildFile (name); f.deleteFile(); juce::FileOutputStream os (f); juce::PNGImageFormat().writeImageToStream (base, os);
+            }
+            else std::printf ("button '%s' not found\n", btnText.toRawUTF8());
+        };
+        menuShot (b, "INSTANCE", "menu_ref.png", false);
+        menuShot (b, "REF", "menu_remote.png", true);
+        {   // TRACK ROLE menu: the OS popup cannot be captured here, so the same list is drawn by hand (same items, same order, selected = Drum Bus (Loop))
+            UnmaskingProcessor d; d.setPlayConfigDetails (2, 2, fs, 512); d.prepareToPlay (fs, 512); d.setRole ((int) R::DrumBus);
+            UnmaskingEditor ed (d); ed.setBounds (0, 0, UnmaskingView::kW, UnmaskingView::kH); ed.tickForSnapshot();
+            auto base = ed.createComponentSnapshot (ed.getLocalBounds(), true, 2.0f);
+            juce::Graphics g (base); g.addTransform (juce::AffineTransform::scale (2.0f));
+            const int x = 40, y = 520 + 52, w = 244, rowH = 26, n = jpk::lab::kNumRoles;
+            g.setColour (juce::Colour (0xff2b3542)); g.fillRoundedRectangle ((float) x, (float) y, (float) w, (float) (rowH * n + 8), 5.0f);
+            for (int i = 0; i < n; ++i)
+            {   auto row = juce::Rectangle<int> (x + 4, y + 4 + i * rowH, w - 8, rowH);
+                if (i == (int) R::DrumBus) { g.setColour (juce::Colour (0xff3b485a)); g.fillRoundedRectangle (row.toFloat(), 4.0f); }
+                g.setColour (juce::Colour (0xffe8eaed)); g.setFont (juce::FontOptions (14.0f));
+                g.drawText (juce::String::fromUTF8 (jpk::lab::roleName (i, false)) + (i == (int) R::DrumBus ? juce::String::fromUTF8 ("   \xe2\x9c\x93") : juce::String()), row.withTrimmedLeft (10), juce::Justification::centredLeft, false);
+            }
+            auto f = dir.getChildFile ("role_menu.png"); f.deleteFile(); juce::FileOutputStream os (f); juce::PNGImageFormat().writeImageToStream (base, os);
+        }
     }
     prefs.setValue ("MSN030Unmasking.passed", savedPassed); prefs.setValue ("MSN030Unmasking.hints", savedHints); prefs.saveIfNeeded();
     std::printf ("shots written to %s\n", dir.getFullPathName().toRawUTF8());

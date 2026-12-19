@@ -3,6 +3,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "PluginProcessor.h"
 #include <cstdio>
+#include <functional>
 
 static int fails = 0;
 static void check (bool ok, const juce::String& name, const juce::String& detail = {}) { std::printf ("%s  %s  %s\n", ok ? "PASS" : "FAIL", name.toRawUTF8(), detail.toRawUTF8()); if (! ok) ++fails; }
@@ -89,6 +90,87 @@ int main()
             const auto ans2 = juce::String (); juce::ignoreUnused (ans2);
             check (! start.passed && anyPass, juce::String (ms.code) + " style " + juce::String (s), d);
         }
+    // T4: overlap finder (frame by frame), advice table, remote control / APPLY / UNDO, registry safety
+    {
+        using R = jpk::lab::Role;
+        const double fs = 48000.0; const double twoPi = 6.283185307179586;
+        auto kick = [&] (double t) { const double ph = std::fmod (t, 0.5); const double env = ph < 0.25 ? std::exp (-ph / 0.06) : 0.0; return (float) (0.6 * env * (std::sin (twoPi * 60 * t) + 0.4 * std::sin (twoPi * 120 * t))); };
+        auto bassOn = [&] (double t, bool onBeat)   // a bass note with 8 ms fades (a hard gate would click in every band)
+        {   const double ph = std::fmod (t + (onBeat ? 0.0 : 0.25), 0.5); const double fade = std::min (1.0, std::min (ph, 0.25 - ph) / 0.008);
+            return ph < 0.25 ? (float) (std::max (0.0, fade) * (0.5 * std::sin (twoPi * 80 * t) + 0.2 * std::sin (twoPi * 160 * t))) : 0.0f; };
+        auto steady = [&] (double t, double f) { return (float) (0.4 * std::sin (twoPi * f * t) + 0.15 * std::sin (twoPi * 2 * f * t)); };
+        auto runPair = [&] (int roleA, int roleB, std::function<float (double)> ga, std::function<float (double)> gb, double sec)
+        {
+            UnmaskingProcessor a, b; for (auto* p : { &a, &b }) { p->setPlayConfigDetails (2, 2, fs, 512); p->prepareToPlay (fs, 512); }
+            a.setRole (roleA); b.setRole (roleB); b.setRef (2, a.mySlot());
+            juce::AudioBuffer<float> ba (2, 512), bb (2, 512); juce::MidiBuffer midi; long n = 0;
+            for (int k = 0; k < (int) (sec * fs / 512); ++k)
+            {
+                for (int i = 0; i < 512; ++i, ++n) { const double t = (double) n / fs; const float x = ga (t), y = gb (t); for (int c = 0; c < 2; ++c) { ba.setSample (c, i, x); bb.setSample (c, i, y); } }
+                a.processBlock (ba, midi); b.processBlock (bb, midi);
+            }
+            return b.reading();
+        };
+        {   // Kick 60 Hz and Bass 80 Hz together
+            const auto r = runPair ((int) R::Kick, (int) R::Bass, kick, [&] (double t) { return bassOn (t, true); }, 12.0);
+            const bool inBand = r.ovN > 0 && r.ov[0].lo <= 80.0f && r.ov[0].hi >= 60.0f;
+            check (r.ovReady && inBand && r.ov[0].degree >= 0.5f, "T4a Kick 60 + Bass 80 at the same time: overlap found",
+                   r.ovN > 0 ? juce::String (r.ov[0].lo, 0) + "-" + juce::String (r.ov[0].hi, 0) + " Hz " + juce::String (r.ov[0].degree * 100, 0) + "%" : "none");
+        }
+        {   // the same, taking turns
+            const auto r = runPair ((int) R::Kick, (int) R::Bass, kick, [&] (double t) { return bassOn (t, false); }, 12.0);
+            check (r.ovReady && r.ovN == 0, "T4b Kick and Bass taking turns: no overlap", "regions " + juce::String (r.ovN) + (r.ovN ? " first " + juce::String (r.ov[0].degree * 100, 0) + "%" : juce::String()));
+        }
+        {   // Vocal 3 kHz and Inst 3.15 kHz, steady
+            const auto r = runPair ((int) R::Vocal, (int) R::Inst, [&] (double t) { return steady (t, 3000.0); }, [&] (double t) { return steady (t, 3150.0); }, 8.0);
+            const bool inBand = r.ovN > 0 && r.ov[0].lo <= 3500.0f && r.ov[0].hi >= 2800.0f;
+            check (r.ovReady && inBand, "T4c Vocal 3k + Inst 3k: overlap found", r.ovN > 0 ? juce::String (r.ov[0].lo, 0) + "-" + juce::String (r.ov[0].hi, 0) + " Hz " + juce::String (r.ov[0].degree * 100, 0) + "%" : "none");
+        }
+        {   // advice table: Kick x Bass 80 Hz, either order; a generic fallback; never null
+            const auto* e = unm_adv::find ((int) R::Kick, (int) R::Bass, 80.0), *e2 = unm_adv::find ((int) R::Bass, (int) R::Kick, 80.0), *g = unm_adv::find ((int) R::HiHat, (int) R::HiHat, 9000.0);
+            check (e == e2 && e->target == (int) R::Bass && e->db < 0.0f && g != nullptr && g->roleA == unm_adv::kAny, "T4d advice table lookups");
+        }
+        {   // three instances: Kick + Bass together, Vocal alone: the pair Kick x Bass is the top overlap
+            UnmaskingProcessor a, b, c; for (auto* p : { &a, &b, &c }) { p->setPlayConfigDetails (2, 2, fs, 512); p->prepareToPlay (fs, 512); }
+            a.setRole ((int) R::Kick); b.setRole ((int) R::Bass); c.setRole ((int) R::Vocal); b.setRef (2, a.mySlot());
+            juce::AudioBuffer<float> x (2, 512), y (2, 512), z (2, 512); juce::MidiBuffer midi; long n = 0;
+            for (int k = 0; k < (int) (12.0 * fs / 512); ++k)
+            {
+                for (int i = 0; i < 512; ++i, ++n) { const double t = (double) n / fs; for (int ch = 0; ch < 2; ++ch) { x.setSample (ch, i, kick (t)); y.setSample (ch, i, bassOn (t, true)); z.setSample (ch, i, steady (t, 3000.0)); } }
+                a.processBlock (x, midi); b.processBlock (y, midi); c.processBlock (z, midi);
+            }
+            const auto r = b.reading();
+            const bool top = r.nTop >= 1 && ((r.top[0].roleX == (int) R::Kick && r.top[0].roleY == (int) R::Bass) || (r.top[0].roleX == (int) R::Bass && r.top[0].roleY == (int) R::Kick));
+            check (r.nInst == 3 && top, "T4e three instances: top pair is Kick x Bass", "instances " + juce::String (r.nInst) + ", top " + juce::String (r.nTop));
+        }
+        {   // remote control, APPLY / UNDO, and a destroyed instance
+            UnmaskingProcessor a; a.setPlayConfigDetails (2, 2, fs, 512); a.prepareToPlay (fs, 512);
+            const int before = unm_shared::usedCount();
+            int slot = -1; uint32_t gen = 0;
+            {
+                UnmaskingProcessor b; b.setPlayConfigDetails (2, 2, fs, 512); b.prepareToPlay (fs, 512);
+                slot = b.mySlot(); gen = UnmaskingProcessor::slotGen (slot);
+                check (unm_shared::usedCount() == before + 1, "T4f the registry takes the new instance");
+                UnmaskingProcessor::EqValues v0; check (UnmaskingProcessor::remoteRead (slot, gen, v0) && std::abs (v0.f[1] - 400.0f) < 0.5f, "T4g remote read of the other instance's EQ");
+                check (UnmaskingProcessor::remoteSet (slot, gen, 1, 1, -6.0f) && std::abs (b.apvts.getRawParameterValue (pid::gain (1))->load() + 6.0f) < 0.01f, "T4h remote write moves the other instance's parameter");
+                UnmaskingProcessor::remoteSet (slot, gen, 1, 1, 0.0f);
+                check (a.applyAdvice (slot, gen, 80.0, -3.0f), "T4i APPLY");
+                const float f = b.apvts.getRawParameterValue (pid::freq (1))->load(), gn = b.apvts.getRawParameterValue (pid::gain (1))->load(), q = b.apvts.getRawParameterValue (pid::q (1))->load();
+                check (std::abs (f - 80.0f) < 0.5f && std::abs (gn + 3.0f) < 0.01f && std::abs (q - 1.0f) < 0.01f, "T4j APPLY puts Freq / Gain / Q into the nearest Peak band", juce::String (f, 1) + " Hz " + juce::String (gn, 2) + " dB Q " + juce::String (q, 2));
+                check (a.canUndo() && a.undoApply(), "T4k UNDO");
+                const float f2 = b.apvts.getRawParameterValue (pid::freq (1))->load(), g2 = b.apvts.getRawParameterValue (pid::gain (1))->load(), q2 = b.apvts.getRawParameterValue (pid::q (1))->load();
+                check (std::abs (f2 - 400.0f) < 0.5f && std::abs (g2) < 0.01f && std::abs (q2 - 1.0f) < 0.01f && ! a.canUndo(), "T4l UNDO restores the old values", juce::String (f2, 1) + " Hz " + juce::String (g2, 2) + " dB Q " + juce::String (q2, 2));
+                b.setMode (jpk::lab::Mode::Lessons);
+                check (! UnmaskingProcessor::remoteSet (slot, gen, 1, 1, -3.0f), "T4m an instance in Lessons cannot be remote-controlled");
+            }
+            UnmaskingProcessor::EqValues v1;
+            check (unm_shared::usedCount() == before, "T4n the registry lets the destroyed instance go");
+            check (! UnmaskingProcessor::remoteSet (slot, gen, 1, 1, -3.0f) && ! UnmaskingProcessor::remoteRead (slot, gen, v1) && ! UnmaskingProcessor::remoteGesture (slot, gen, 1, 1, true) && ! a.applyAdvice (slot, gen, 80.0, -3.0f),
+                  "T4o writing to a destroyed instance is refused (no crash)");
+            UnmaskingProcessor c; c.setPlayConfigDetails (2, 2, fs, 512); c.prepareToPlay (fs, 512);   // may take the same slot: the old generation must not reach it
+            check (c.mySlot() != slot || ! UnmaskingProcessor::remoteSet (slot, gen, 1, 1, -3.0f), "T4p a new instance in the old slot is not reached with the old generation");
+        }
+    }
     prefs.setValue ("MSN030Unmasking.passed", savedPassed); prefs.setValue ("MSN030Unmasking.hints", savedHints); prefs.saveIfNeeded();
     std::printf (fails ? "FAILED %d\n" : "ALL OK\n", fails);
     return fails ? 1 : 0;
