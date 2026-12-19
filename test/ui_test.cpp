@@ -190,6 +190,26 @@ int main()
         check (f.loadFileAsString().contains (marker), "U4c events are appended to " + f.getFullPathName());
     }
 #endif
+    {   // V: the number under the VU is a peak hold (0.1.11)
+        VuPeakHold h; double t = 0.0; float shown = -90.0f; float needle = -10.0f;
+        auto step = [&] (int ms, float n) { for (int i = 0; i < ms / 33; ++i) { t += 33.0; needle = n; shown = h.update (n, t); } };
+        step (500, -10.0f);
+        check (std::abs (shown - (-10.0f)) < 0.01f, "V1 a steady needle shows the same number", juce::String (shown));
+        step (33, 0.0f);   // the needle jumps up
+        check (shown >= needle - 0.001f, "V2 the number is at least the needle on the very frame it rises", juce::String (shown));
+        float minGap = 1e9f; for (int i = 0; i < 200; ++i) { step (33, i % 2 ? -3.0f : 2.0f); minGap = std::min (minGap, shown - needle); }
+        check (minGap >= -0.001f, "V3 the number is never below the needle (fast swings)", juce::String (minGap));
+        step (33, 3.0f);   // peak 3.0, then the needle drops to -10
+        const float peak = shown;
+        step (1300, -10.0f);
+        check (std::abs (shown - peak) < 0.01f, "V4 the peak is held for about 1.5 s", juce::String (shown));
+        step (1000, -10.0f);   // 1.5 s passed + 0.8 s of falling => about 8 dB down
+        check (shown < peak - 5.0f && shown > peak - 11.0f, "V5 then falls at about 10 dB/s", juce::String (peak - shown));
+        step (4000, -10.0f);
+        check (std::abs (shown - needle) < 0.01f, "V6 after the needle stops the number returns to it", juce::String (shown));
+        step (2000, -90.0f); h.reset(); shown = h.update (-5.0f, t + 33.0);
+        check (std::abs (shown + 5.0f) < 0.01f, "V7 after reset (IN / OUT) it starts from the current needle", juce::String (shown));
+    }
     std::printf (fails == 0 ? "ALL OK\n" : "%d FAILED\n", fails);
     return fails == 0 ? 0 : 1;
 }

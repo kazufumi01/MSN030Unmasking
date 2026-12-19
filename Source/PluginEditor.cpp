@@ -671,11 +671,9 @@ void UnmaskingView::timerCallback()
         songBtn.setEnabled (! tr_);
     }
     vuShown = (vuSrc == 0 ? proc.vuInDb() : proc.vuDb()) + 18.0f;   // the needle: the processor's VU ballistics, every frame
-    {   // the number: 0.5 s smoothing on top, redrawn about 3 times a second so it can be read (starts from the current value after IN / OUT)
-        const double k = 1.0 - std::exp (-1.0 / (0.5 * 30.0));
-        if (vuNumSrc != vuSrc || vuNumSm < -80.0) { vuNumSrc = vuSrc; vuNumSm = vuShown; vuNumAt = 0.0; }
-        vuNumSm += ((double) vuShown - vuNumSm) * k;
-        if (now - vuNumAt >= 333.0) { vuNumAt = now; vuNumShown = (float) vuNumSm; }
+    {   // the number: peak hold of the needle value (restarts after IN / OUT)
+        if (vuNumSrc != vuSrc) { vuNumSrc = vuSrc; vuHold.reset(); }
+        vuNumShown = vuHold.update (vuShown, now);
     }
     if (proc.isMyMix() && ++refStamp % 30 == 0) refreshRefBtn();
     if (proc.isMyMix()) { updateAdvice(); pollRemote(); } else if (refView) setRefView (false);

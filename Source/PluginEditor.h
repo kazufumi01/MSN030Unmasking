@@ -1,5 +1,6 @@
 // Copyright (c) Johan Plus Kei, Kazufumi Nishida
 #pragma once
+#include "VuHold.h"
 // MSN030 Unmasking UI in the JPK "Flat Instrument" design (jpk-lab-core JpkFlat.h / JpkTokens.h, spec ~/Developer/_design/jpk-component-spec-v1.md).
 //   top bar | left: mission / source / listen | centre: spectrum + 4-band EQ dials | right: VU, readout, judge.
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -148,7 +149,7 @@ private:
     int vuSrc = 1;   // 0 IN, 1 OUT
     std::vector<std::pair<juce::Rectangle<int>, juce::String>> helpCells;
     float vuShown = -72.0f;
-    double vuNumSm = -90.0, vuNumAt = 0.0; float vuNumShown = -90.0f; int vuNumSrc = -1;   // the number under the VU: smoothed (0.5 s), redrawn about 3 times a second
+    VuPeakHold vuHold; float vuNumShown = -90.0f; int vuNumSrc = -1;   // the number under the VU: peak hold (rises at once, 1.5 s hold, then 10 dB/s), redrawn about 10 times a second
     int refStamp = 0;
     // OTHER tab: the dials show and move another instance's EQ (same process only)
     bool refView = false; int rSlot = -1; uint32_t rGen = 0; bool knobDown[12] {};
