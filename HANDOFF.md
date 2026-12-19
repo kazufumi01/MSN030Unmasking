@@ -7,7 +7,8 @@
      作業を終えるAIは、下の「現在地」を更新してから離れること。 -->
 
 ## 現在地（手動/AI更新欄）
-- 最終更新：2026-12-19 15:40（Claude）
+- 最終更新：2026-12-19 20:50（Claude）
+- 0.1.11（+0.0.1 済）：VU 針下の数値だけをピークホールドに変更（Source/VuHold.h。上昇は即時、1.5 秒保持後に 10 dB/s で下降、表示更新は約10 Hz、針の値を下回らない）。UiTest V1〜V7 追加、ProcTest/UiTest ALL OK、auval 合格、Mac 導入済み（0.1.11）。スクショ ~/Developer/_design/out/msn030_final7_vu.png。コミット・push 未実施。Ableton 実機未確認。
 - バージョン：0.1.9（+0.0.1 済）。0.1.9＝相手が選べない不具合の原因修正・診断パネル／ログ・VU（スケールのみ拡大、数値の平滑）。jpk-lab-core は 0.1.20 のまま（JpkFlat.h の drawFlatVU を幾何のみ拡大に修正。~/Developer/jpk-lab-core と MSN030 の ThirdParty の両方、未コミット。scale=1 は従来と同一）。
 - ビルド・確認：Mac universal ビルド成功、test ALL OK（ProcTest 50件・新規 UiTest 25件）、auval 合格、VST3/AU 導入済み（0.1.9、署名検証 OK）。DAW 実機（Ableton）・Windows は未確認。コミット・push は未実施。
 - 済んだこと（0.1.9）：原因＝一覧の行の CustomComponent が isTriggeredAutomatically=false（クリックが無視される）。UiTest で修正前に再現（行 100/102 が NOT pressable、OFF/SIDE-CHAIN の通常行は押せる）→ true に直して全合格。メニューのコールバックは SafePointer 化（エディタ破棄後は何もせずログだけ）。診断パネル（バージョン表記 Shift+クリック、COPY／SHOW LOG FILE／CLOSE）とログ ~/Library/Logs/JPK/MSN030.log。VU は目盛り数字を弧の外側、線・文字は 0.1.7 の大きさ、数値は 0.5 秒平滑・約3 Hz。スクショ ローカルの _out 画像（msn030_final5_*）。
