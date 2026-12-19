@@ -13,7 +13,14 @@ public:
     explicit SpectrumView (UnmaskingProcessor& p) : proc (p) {}
     void paint (juce::Graphics&) override;
     void update (const UnmaskingProcessor::Reading& r, bool showOverlap_) { reading = r; showOverlap = showOverlap_; repaint(); }
-    void setLocked (bool l) { locked = l; repaint(); }   // REF tab: the nodes belong to THIS track, so they are not draggable
+    void setLocked (bool l) { locked = l; repaint(); }
+    /** OTHER tab: draw (and let the user drag) the EQ of another instance, in amber. Off: back to this track's EQ only. */
+    void setOther (bool on, const UnmaskingProcessor::EqValues& v = {}, int slot = -1, uint32_t gen = 0);
+    bool otherShown() const { return otherOn; }
+    int otherNodes() const { return otherOn ? 4 : 0; }
+    jpk::eq::Params otherParams() const { return paramsShown(); }
+    void testDragOther (int band, double hz, float gainDb) { if (otherOn) { remoteBegin (band); applyOther (band, hz, gainDb); remoteEnd (band); } }   // tests
+    juce::String legendText() const;   // the reference entry of the legend ("" = none)   // OTHER tab: the nodes belong to THIS track, so they are not draggable
     void mouseMove (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -28,10 +35,14 @@ private:
     float yOfSpec (float db) const { return plot.getBottom() - plot.getHeight() * juce::jlimit (0.0f, 1.0f, (db - kSpecLo) / (kSpecHi - kSpecLo)); }
     int nodeAt (juce::Point<float>) const;
     void setBand (int b, double hz, float gainDb);
+    jpk::eq::Params paramsShown() const;   // the nodes that can be touched: the other instance's EQ on the OTHER tab, else this one's
+    void applyOther (int b, double hz, float gainDb);
+    void remoteBegin (int b); void remoteEnd (int b);
     static constexpr float kSpecLo = -90.0f, kSpecHi = -14.0f;
     UnmaskingProcessor& proc;
     UnmaskingProcessor::Reading reading;
-    bool showOverlap = true, locked = false;
+    bool showOverlap = true, locked = false, otherOn = false;
+    UnmaskingProcessor::EqValues otherV; int otherSlot = -1; uint32_t otherGen = 0;
     juce::Rectangle<float> plot;
     int hover = -1, dragBand = -1;
 };
@@ -47,6 +58,16 @@ public:
     void previewRef (int slot) { rSlot = slot; rGen = UnmaskingProcessor::slotGen (slot); setRefView (true); }   // screenshots / tests
     void previewApply() { applyAdvice(); }
     void previewHelp (int i) { juce::Component* t[] { &stopBtn, knobs[1].get(), &judgeBtn, &bypassBtn }; help.previewFor (*t[juce::jlimit (0, 3, i)]); }   // screenshots
+    // ---- tests: the menu callback with an item ID (exactly what the PopupMenu calls), and what the screen shows
+    void menuResult (int id, bool forRemote) { onInstanceMenuResult (id, forRemote); }
+    juce::String legendText() const { return spectrum.legendText(); }
+    bool otherShown() const { return spectrum.otherShown(); }
+    int otherNodes() const { return spectrum.otherNodes(); }
+    jpk::eq::Params otherParams() const { return spectrum.otherParams(); }
+    void dragOtherNode (int band, double hz, float gainDb) { spectrum.testDragOther (band, hz, gainDb); }
+    juce::String readoutWhy() const;
+    void showDiag (bool on) { setDiag (on); }
+    juce::String diagText() const;
 
     ZoomButton zoom;
     std::function<void (int, int)> onBaseSizeChanged;
@@ -59,6 +80,17 @@ private:
     void refreshRefBtn();
     // ---- reference menu, remote control (REF tab), overlap advice ----
     void showInstanceMenu (juce::Component& target, bool forRemote);
+    void onInstanceMenuResult (int id, bool forRemote);
+    // ---- diagnostics panel (v0.1.9): Shift + click on the version text in the top bar
+    void setDiag (bool on);
+    void logResolution();
+    bool diagOn = false; juce::Rectangle<int> versionR; int lastResolved = -999;
+    struct DiagPanel : public juce::Component
+    {
+        std::function<juce::String()> text;
+        void paint (juce::Graphics&) override;
+    } diagPanel;
+    jpk::flat::FlatButton diagCopyBtn { "COPY" }, diagLogBtn { "SHOW LOG FILE" }, diagCloseBtn { "CLOSE" };
     void setRefView (bool on);
     void pollRemote();
     void updateAdvice();
@@ -106,7 +138,7 @@ private:
     FB levelBtn[3] { { "BEG", FB::Skin::Bar }, { "INT", FB::Skin::Bar }, { "ADV", FB::Skin::Bar } };
     FB stopBtn { "", FB::Skin::Hot }, demoBtn { "DEMO", FB::Skin::Hot }, trackBtn { "TRACK" }, songBtn { "" };
     FB hintBtn { "HINT" }, compareBtn { "HOLD: HEAR INPUT" }, roleBtn { "" }, refBtn { "" };
-    FB thisTabBtn { "THIS", FB::Skin::Bar }, refTabBtn { "REF", FB::Skin::Bar }, applyBtn { "APPLY" }, undoBtn { "UNDO" };
+    FB thisTabBtn { "THIS", FB::Skin::Bar }, refTabBtn { "OTHER", FB::Skin::Bar }, applyBtn { "APPLY" }, undoBtn { "UNDO" };
     FB judgeBtn { "JUDGE" }, revealBtn { "ANSWER", FB::Skin::Outline }, liveBtn { "LIVE SCORE" };
     FB helpBtn { "HELP" }, vuBtn[2] { { "IN" }, { "OUT" } };
     jpk::flat::CreditLabel credit;
@@ -116,8 +148,9 @@ private:
     int vuSrc = 1;   // 0 IN, 1 OUT
     std::vector<std::pair<juce::Rectangle<int>, juce::String>> helpCells;
     float vuShown = -72.0f;
+    double vuNumSm = -90.0, vuNumAt = 0.0; float vuNumShown = -90.0f; int vuNumSrc = -1;   // the number under the VU: smoothed (0.5 s), redrawn about 3 times a second
     int refStamp = 0;
-    // REF tab: the dials show and move another instance's EQ (same process only)
+    // OTHER tab: the dials show and move another instance's EQ (same process only)
     bool refView = false; int rSlot = -1; uint32_t rGen = 0; bool knobDown[12] {};
     struct Advice { bool none = false, canApply = false; juce::String text, why; int slot = -1; uint32_t gen = 0; double hz = 0.0; float db = 0.0f; } adv;
     juce::Rectangle<int> adviceR, rankR[3], rankHeadR;
@@ -136,6 +169,7 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (UnmaskingView)
 };
 
+#define UNM_HAS_MENU_HOOK 1
 class UnmaskingEditor : public ScalingEditor<UnmaskingView, UnmaskingProcessor>
 {
 public:
@@ -144,4 +178,13 @@ public:
     void previewRef (int slot) { getView().previewRef (slot); }
     void previewApply() { getView().previewApply(); }
     void previewHelp (int i) { getView().previewHelp (i); }
+    void menuResult (int id, bool forRemote) { getView().menuResult (id, forRemote); }
+    juce::String legendText() { return getView().legendText(); }
+    bool otherShown() { return getView().otherShown(); }
+    int otherNodes() { return getView().otherNodes(); }
+    jpk::eq::Params otherParams() { return getView().otherParams(); }
+    void dragOtherNode (int band, double hz, float gainDb) { getView().dragOtherNode (band, hz, gainDb); }
+    juce::String readoutWhy() { return getView().readoutWhy(); }
+    void showDiag (bool on) { getView().showDiag (on); }
+    juce::String diagText() { return getView().diagText(); }
 };

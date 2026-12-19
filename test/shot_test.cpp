@@ -27,6 +27,7 @@ static void shot (UnmaskingProcessor& p, const juce::File& f)
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
+    unm_diag::log().fileOn = false;
     juce::Process::makeForegroundProcess();
     const juce::File dir (juce::File::getCurrentWorkingDirectory().getChildFile (argc > 1 ? argv[1] : "shots"));
     dir.createDirectory();
@@ -75,6 +76,9 @@ int main (int argc, char** argv)
         {   UnmaskingEditor ed (b); ed.setBounds (0, 0, UnmaskingView::kW, UnmaskingView::kH); ed.tickForSnapshot();
             auto img = ed.createComponentSnapshot (ed.getLocalBounds(), true, 2.0f); auto f = dir.getChildFile ("ov_3inst.png"); f.deleteFile(); juce::FileOutputStream os (f); juce::PNGImageFormat().writeImageToStream (img, os); }
         {   UnmaskingEditor ed (b); ed.setBounds (0, 0, UnmaskingView::kW, UnmaskingView::kH); ed.tickForSnapshot();
+            auto setP = [&] (UnmaskingProcessor& p, const juce::String& id, float v) { if (auto* pr = p.apvts.getParameter (id)) pr->setValueNotifyingHost (pr->convertTo0to1 (v)); };
+            setP (a, pid::freq (1), 250.0f); setP (a, pid::gain (1), -6.0f); setP (a, pid::q (1), 1.4f); setP (a, pid::freq (2), 3000.0f); setP (a, pid::gain (2), 3.5f);   // the Kick's EQ: the amber line
+            setP (b, pid::freq (1), 180.0f); setP (b, pid::gain (1), 2.5f);
             ed.previewRef (a.mySlot()); ed.tickForSnapshot();
             auto img = ed.createComponentSnapshot (ed.getLocalBounds(), true, 2.0f); auto f = dir.getChildFile ("remote_ref.png"); f.deleteFile(); juce::FileOutputStream os (f); juce::PNGImageFormat().writeImageToStream (img, os);
             ed.previewApply(); ed.tickForSnapshot();   // APPLY: the advice is put into a Peak band of Bass (this) -> the REF tab still shows Kick
@@ -92,8 +96,7 @@ int main (int argc, char** argv)
             if (auto* btn = find (&ed))
             {
                 auto base = ed.createComponentSnapshot (ed.getLocalBounds(), true, 2.0f);
-                btn->triggerClick();
-                juce::MessageManager::getInstance()->runDispatchLoopUntil (600);
+                if (btn->onClick) btn->onClick();   // synchronous: the menu window exists now (when this process is not in front, JUCE closes it on the next timer tick)
                 std::printf ("%s: %d desktop windows\n", name, juce::Desktop::getInstance().getNumComponents());
                 for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
                 {   auto* w = juce::Desktop::getInstance().getComponent (i);
@@ -108,8 +111,14 @@ int main (int argc, char** argv)
             }
             else std::printf ("button '%s' not found\n", btnText.toRawUTF8());
         };
-        menuShot (b, "INSTANCE", "menu_ref.png", false);
-        menuShot (b, "REF", "menu_remote.png", true);
+        menuShot (b, "OVERLAP:", "menu_ref.png", false);
+        {   // diagnostics panel (Shift + click on the version text): after choosing Kick through the menu callback
+            UnmaskingEditor ed (b); ed.setBounds (0, 0, UnmaskingView::kW, UnmaskingView::kH); ed.tickForSnapshot();
+            ed.menuResult (100 + a.mySlot(), false); ed.tickForSnapshot(); ed.showDiag (true); ed.tickForSnapshot();
+            auto img = ed.createComponentSnapshot (ed.getLocalBounds(), true, 2.0f); auto f = dir.getChildFile ("diag.png"); f.deleteFile(); juce::FileOutputStream os (f); juce::PNGImageFormat().writeImageToStream (img, os);
+            std::printf ("%s\n", ed.diagText().toRawUTF8());
+        }
+        menuShot (b, "OTHER", "menu_remote.png", true);
         {   // TRACK ROLE menu: the OS popup cannot be captured here, so the same list is drawn by hand (same items, same order, selected = Drum Bus (Loop))
             UnmaskingProcessor d; d.setPlayConfigDetails (2, 2, fs, 512); d.prepareToPlay (fs, 512); d.setRole ((int) R::DrumBus);
             UnmaskingEditor ed (d); ed.setBounds (0, 0, UnmaskingView::kW, UnmaskingView::kH); ed.tickForSnapshot();

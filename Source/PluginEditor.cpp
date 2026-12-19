@@ -15,9 +15,11 @@ const char* levelShort (int l) { static const char* n[3] { "BEG", "INT", "ADV" }
 const char* kBandName[4] { "LOW SHELF", "PEAK 1", "PEAK 2", "HIGH SHELF" };
 
 // One instance in the reference / remote menu: number, role, host track name, a small spectrum and whether it sounds now.
+// CustomComponent (true) = JUCE triggers the item on a click. Up to v0.1.8 this was (false): the row was drawn but a click never chose it
+// (JUCE's canBeTriggered() is false for such rows), which was the "cannot pick the other track" bug. ui_test U1a / U2a check it.
 struct InstanceRow : public juce::PopupMenu::CustomComponent
 {
-    InstanceRow (int slot_, bool selected_, bool ok_, bool remote_) : juce::PopupMenu::CustomComponent (false), selected (selected_), ok (ok_), remote (remote_)
+    InstanceRow (int slot_, bool selected_, bool ok_, bool remote_) : juce::PopupMenu::CustomComponent (true), selected (selected_), ok (ok_), remote (remote_)
     {
         auto& s = unm_shared::slots()[(size_t) slot_];
         head = "#" + juce::String (slot_ + 1);
@@ -57,6 +59,13 @@ struct InstanceRow : public juce::PopupMenu::CustomComponent
 
 }
 
+juce::String SpectrumView::legendText() const
+{
+    if (! reading.hasA) return {};
+    if (! proc.isMyMix()) return "A: KEEP";
+    return reading.refKind == 1 ? juce::String ("OVERLAP: SIDE-CHAIN") : "OVERLAP: " + UnmaskingProcessor::slotName (juce::jmax (0, reading.refSlot));
+}
+
 //==============================================================================
 // Spectrum: A (the track to keep), B before / after the EQ, the overlap, and the EQ curve (own +-18 dB scale) with 4 nodes.
 void SpectrumView::paint (juce::Graphics& g)
@@ -66,12 +75,13 @@ void SpectrumView::paint (juce::Graphics& g)
     plot = r.reduced (16.0f, 0.0f); plot.removeFromTop (44.0f); plot.removeFromLeft (28.0f); plot.removeFromRight (34.0f); plot.removeFromBottom (30.0f);
     const bool ja = proc.isJapanese();
     drawCaps (g, "SPECTRUM (1/6 OCT) / EQ CURVE", { 16, 16, 260, 14 });
-    if (proc.isMyMix() && reading.hasA)
+    if (proc.isMyMix() && (reading.hasA || reading.refState == 3))
     {   // the reference, big: in the DAW, select this track to find it
-        const juce::String who = reading.refKind == 1 ? juce::String ("SIDE-CHAIN INPUT") : UnmaskingProcessor::slotName (juce::jmax (0, reading.refSlot), true);
-        g.setColour (col::sub); g.setFont (caps (11.0f, 0.08f)); g.drawText ("REF", juce::Rectangle<int> (300, 13, 30, 20), juce::Justification::centredLeft, false);
+        juce::String who = reading.refKind == 1 ? juce::String ("SIDE-CHAIN INPUT") : UnmaskingProcessor::slotName (juce::jmax (0, reading.refSlot), true);
+        if (reading.refState == 2) who << "  (NO SIGNAL)"; else if (reading.refState == 3) who = "OVERLAP TARGET CLOSED - PICK AGAIN";
+        g.setColour (col::sub); g.setFont (caps (11.0f, 0.08f)); g.drawText ("OVERLAP", juce::Rectangle<int> (300, 13, 84, 20), juce::Justification::centredLeft, false);
         g.setColour (col::text); g.setFont (sans (17.0f, true));
-        g.drawText (who, juce::Rectangle<int> (334, 10, getWidth() - 334 - 100, 26), juce::Justification::centredLeft, true);
+        g.drawText (who, juce::Rectangle<int> (390, 10, getWidth() - 390 - 100, 26), juce::Justification::centredLeft, true);
     }
     for (double hz : { 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0 })
     {
@@ -139,39 +149,66 @@ void SpectrumView::paint (juce::Graphics& g)
             const float y = yOfEq (juce::jlimit (-kEqRange, kEqRange, (float) db));
             if (first) { eq.startNewSubPath (x, y); first = false; } else eq.lineTo (x, y);
         }
-        g.setColour (juce::Colours::white); g.strokePath (eq, juce::PathStrokeType (2.2f));
+        g.setColour (juce::Colours::white.withAlpha (otherOn ? 0.3f : 1.0f)); g.strokePath (eq, juce::PathStrokeType (otherOn ? 1.6f : 2.2f));
+        if (otherOn)
+        {   // the other instance's EQ (its operating line), amber
+            const auto op = paramsShown(); juce::Path oq; bool f2 = true;
+            for (float x = plot.getX(); x <= plot.getRight(); x += 2.0f)
+            {
+                const float y = yOfEq (juce::jlimit (-kEqRange, kEqRange, (float) jpk::eq::responseDb (op, fs, hzOfX (x))));
+                if (f2) { oq.startNewSubPath (x, y); f2 = false; } else oq.lineTo (x, y);
+            }
+            g.setColour (col::target); g.strokePath (oq, juce::PathStrokeType (2.4f));
+        }
     }
     for (int b = 0; b < jpk::eq::kBands; ++b)
-    {
+    {   // this track's nodes (dim while the OTHER tab is on)
         const auto ep = proc.effectiveParams();
         const bool free = proc.toolFree (pid::gain (b));
         const float cx = xOfHz (ep.b[(size_t) b].freq), cy = yOfEq (ep.b[(size_t) b].gainDb);
-        const float rad = (b == hover || b == dragBand) ? 10.0f : 8.0f;
-        g.setColour ((free && ! locked) ? col::text : col::sub.withAlpha (0.75f)); g.fillEllipse (cx - rad, cy - rad, 2 * rad, 2 * rad);
+        const float rad = (! otherOn && (b == hover || b == dragBand)) ? 10.0f : 8.0f;
+        g.setColour ((free && ! locked) ? col::text : col::sub.withAlpha (otherOn ? 0.45f : 0.75f)); g.fillEllipse (cx - rad, cy - rad, 2 * rad, 2 * rad);
         g.setColour (col::hotFg); g.setFont (mono (11.0f, true));
         g.drawText (juce::String (b + 1), juce::Rectangle<float> (cx - rad, cy - rad, 2 * rad, 2 * rad).toNearestInt(), juce::Justification::centred, false);
-        if (b == hover || b == dragBand)
+        if (! otherOn && (b == hover || b == dragBand))
         {
             g.setColour (col::text); g.setFont (mono (11.5f));
             g.drawText (hzText (ep.b[(size_t) b].freq) + "  " + signedNum (ep.b[(size_t) b].gainDb, 1) + " dB  Q " + juce::String (ep.b[(size_t) b].q, 2),
                         juce::Rectangle<float> (cx - 100.0f, cy - rad - 22.0f, 200.0f, 16.0f).withX (juce::jlimit (plot.getX(), plot.getRight() - 200.0f, cx - 100.0f)).toNearestInt(), juce::Justification::centred, false);
         }
     }
+    if (otherOn)
+        for (int b = 0; b < jpk::eq::kBands; ++b)
+        {   // the other instance's nodes: amber, numbered, draggable like this track's
+            const auto ep = paramsShown();
+            const float cx = xOfHz (ep.b[(size_t) b].freq), cy = yOfEq (ep.b[(size_t) b].gainDb);
+            const float rad = (b == hover || b == dragBand) ? 10.0f : 8.0f;
+            g.setColour (col::target); g.fillEllipse (cx - rad, cy - rad, 2 * rad, 2 * rad);
+            g.setColour (col::hotFg); g.setFont (mono (11.0f, true));
+            g.drawText (juce::String (b + 1), juce::Rectangle<float> (cx - rad, cy - rad, 2 * rad, 2 * rad).toNearestInt(), juce::Justification::centred, false);
+            if (b == hover || b == dragBand)
+            {
+                g.setColour (col::text); g.setFont (mono (11.5f));
+                g.drawText (hzText (ep.b[(size_t) b].freq) + "  " + signedNum (ep.b[(size_t) b].gainDb, 1) + " dB  Q " + juce::String (ep.b[(size_t) b].q, 2),
+                            juce::Rectangle<float> (cx - 100.0f, cy - rad - 22.0f, 200.0f, 16.0f).withX (juce::jlimit (plot.getX(), plot.getRight() - 200.0f, cx - 100.0f)).toNearestInt(), juce::Justification::centred, false);
+            }
+        }
     {   // legend
         auto lg = juce::Rectangle<float> (plot.getX() + 10.0f, plot.getBottom() - 22.0f, 900.0f, 14.0f);
         auto item = [&] (juce::Colour c, const juce::String& t, float w) { g.setColour (c); g.fillRect (lg.getX(), lg.getCentreY() - 1.5f, 14.0f, 3.0f); g.setColour (col::sub); g.setFont (sans (11.0f)); g.drawText (t, lg.withTrimmedLeft (20.0f).withWidth (w).toNearestInt(), juce::Justification::centredLeft, false); lg.removeFromLeft (w + 28.0f); };
         const bool lesson = ! proc.isMyMix();
-        if (reading.hasA) item (col::sub, lesson ? juce::String ("A: KEEP") : (reading.refKind == 1 ? juce::String ("REF: SIDE-CHAIN") : "REF: " + UnmaskingProcessor::slotName (juce::jmax (0, reading.refSlot))), lesson ? 70.0f : 200.0f);
+        if (reading.hasA) item (col::sub, legendText(), lesson ? 70.0f : 200.0f);
         item (col::text.withAlpha (0.6f), lesson ? "B: BEFORE EQ" : "INPUT: BEFORE", 100.0f);
         item (col::data, lesson ? "B: AFTER EQ" : "OUTPUT: AFTER", 100.0f);
-        item (juce::Colours::white, "EQ CURVE", 70.0f);
+        item (juce::Colours::white.withAlpha (otherOn ? 0.4f : 1.0f), "EQ CURVE", 70.0f);
+        if (otherOn) item (col::target, "OTHER EQ", 70.0f);
     }
     juce::ignoreUnused (ja);
 }
 
 int SpectrumView::nodeAt (juce::Point<float> p) const
 {
-    const auto ep = proc.effectiveParams(); int best = -1; float bd = 14.0f;
+    const auto ep = paramsShown(); int best = -1; float bd = 14.0f;
     for (int b = 0; b < jpk::eq::kBands; ++b)
     {
         const float d = p.getDistanceFrom ({ xOfHz (ep.b[(size_t) b].freq), yOfEq (ep.b[(size_t) b].gainDb) });
@@ -180,8 +217,36 @@ int SpectrumView::nodeAt (juce::Point<float> p) const
     return best;
 }
 
+jpk::eq::Params SpectrumView::paramsShown() const
+{
+    if (! otherOn) return proc.effectiveParams();
+    jpk::eq::Params p = proc.effectiveParams();
+    for (size_t b = 0; b < 4; ++b) { p.b[b].freq = otherV.f[b]; p.b[b].gainDb = otherV.g[b]; p.b[b].q = otherV.q[b]; }
+    return p;
+}
+
+void SpectrumView::setOther (bool on, const UnmaskingProcessor::EqValues& v, int slot, uint32_t gen)
+{
+    const bool changed = on != otherOn || (on && (slot != otherSlot || gen != otherGen || v.f != otherV.f || v.g != otherV.g || v.q != otherV.q));
+    otherOn = on; otherSlot = on ? slot : -1; otherGen = on ? gen : 0; if (on) otherV = v; else otherV = {};
+    if (! on) { dragBand = -1; hover = -1; }
+    if (changed) repaint();
+}
+
+void SpectrumView::remoteBegin (int b) { for (int k = 0; k < 2; ++k) UnmaskingProcessor::remoteGesture (otherSlot, otherGen, b, k, true); }
+void SpectrumView::remoteEnd (int b)   { for (int k = 0; k < 2; ++k) UnmaskingProcessor::remoteGesture (otherSlot, otherGen, b, k, false); }
+
+void SpectrumView::applyOther (int b, double hz, float gainDb)
+{   // same FREQ / GAIN drag as this track's nodes, written to the other instance (its host sees it as that track's automation)
+    hz = juce::jlimit (20.0, 20000.0, hz); gainDb = juce::jlimit (-18.0f, 18.0f, gainDb);
+    UnmaskingProcessor::remoteSet (otherSlot, otherGen, b, 0, (float) hz);
+    UnmaskingProcessor::remoteSet (otherSlot, otherGen, b, 1, gainDb);
+    otherV.f[(size_t) b] = (float) hz; otherV.g[(size_t) b] = gainDb; repaint();
+}
+
 void SpectrumView::setBand (int b, double hz, float gainDb)
 {
+    if (otherOn) { applyOther (b, hz, gainDb); return; }
     if (auto* pf = proc.apvts.getParameter (pid::freq (b))) pf->setValueNotifyingHost (pf->convertTo0to1 ((float) juce::jlimit (20.0, 20000.0, hz)));
     if (auto* pg = proc.apvts.getParameter (pid::gain (b))) pg->setValueNotifyingHost (pg->convertTo0to1 (juce::jlimit (-18.0f, 18.0f, gainDb)));
 }
@@ -190,14 +255,15 @@ void SpectrumView::mouseMove (const juce::MouseEvent& e)
 {
     const int n = nodeAt (e.position);
     if (n != hover) { hover = n; repaint(); }
-    setMouseCursor (n >= 0 && proc.toolFree (pid::gain (n)) ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
+    setMouseCursor (n >= 0 && (otherOn || proc.toolFree (pid::gain (n))) ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
 }
 
 void SpectrumView::mouseDown (const juce::MouseEvent& e)
 {
-    if (locked) { dragBand = -1; return; }
+    if (locked && ! otherOn) { dragBand = -1; return; }
     const int n = nodeAt (e.position);
-    dragBand = (n >= 0 && proc.toolFree (pid::gain (n))) ? n : -1;
+    dragBand = (n >= 0 && (otherOn || proc.toolFree (pid::gain (n)))) ? n : -1;
+    if (dragBand >= 0 && otherOn) { remoteBegin (dragBand); return; }
     if (dragBand >= 0) for (auto id : { pid::freq (dragBand), pid::gain (dragBand) }) if (auto* pr = proc.apvts.getParameter (id)) pr->beginChangeGesture();
 }
 
@@ -210,13 +276,15 @@ void SpectrumView::mouseDrag (const juce::MouseEvent& e)
 
 void SpectrumView::mouseUp (const juce::MouseEvent&)
 {
-    if (dragBand >= 0) for (auto id : { pid::freq (dragBand), pid::gain (dragBand) }) if (auto* pr = proc.apvts.getParameter (id)) pr->endChangeGesture();
+    if (dragBand >= 0 && otherOn) remoteEnd (dragBand);
+    else if (dragBand >= 0) for (auto id : { pid::freq (dragBand), pid::gain (dragBand) }) if (auto* pr = proc.apvts.getParameter (id)) pr->endChangeGesture();
     dragBand = -1; repaint();
 }
 
 void SpectrumView::mouseDoubleClick (const juce::MouseEvent& e)
 {
     const int n = nodeAt (e.position);
+    if (otherOn) { if (n >= 0) { remoteBegin (n); applyOther (n, otherV.f[(size_t) n], 0.0f); remoteEnd (n); } return; }
     if (n >= 0 && proc.toolFree (pid::gain (n)))
         if (auto* pg = proc.apvts.getParameter (pid::gain (n))) { pg->beginChangeGesture(); pg->setValueNotifyingHost (pg->convertTo0to1 (0.0f)); pg->endChangeGesture(); }
 }
@@ -224,7 +292,15 @@ void SpectrumView::mouseDoubleClick (const juce::MouseEvent& e)
 void SpectrumView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
     const int n = nodeAt (e.position);
-    if (n < 0 || ! proc.toolFree (pid::gain (n))) return;
+    if (n < 0) return;
+    if (otherOn)
+    {   // Q of the other instance: 6 % per notch
+        const float f = 1.0f + 0.06f * (w.deltaY > 0 ? 1.0f : -1.0f) * (w.isReversed ? -1.0f : 1.0f);
+        const float q = juce::jlimit (0.3f, 10.0f, otherV.q[(size_t) n] * f);
+        UnmaskingProcessor::remoteGesture (otherSlot, otherGen, n, 2, true); UnmaskingProcessor::remoteSet (otherSlot, otherGen, n, 2, q); UnmaskingProcessor::remoteGesture (otherSlot, otherGen, n, 2, false);
+        otherV.q[(size_t) n] = q; repaint(); return;
+    }
+    if (! proc.toolFree (pid::gain (n))) return;
     if (auto* pq = proc.apvts.getParameter (pid::q (n)))
     {
         const float v = pq->getValue() + (w.deltaY > 0 ? 0.03f : -0.03f) * (w.isReversed ? -1.0f : 1.0f) * std::min (3.0f, std::abs (w.deltaY) * 10.0f + 0.5f);
@@ -242,6 +318,12 @@ UnmaskingView::UnmaskingView (UnmaskingProcessor& p) : proc (p), spectrum (p)
                                                               &judgeBtn, &revealBtn, &liveBtn, &helpBtn, &vuBtn[0], &vuBtn[1], &zoom, &credit, &thisTabBtn, &refTabBtn, &applyBtn, &undoBtn })
         addAndMakeVisible (b);
     addAndMakeVisible (help);
+    diagPanel.text = [this] { return diagText(); };
+    addChildComponent (diagPanel);
+    for (auto* b : { &diagCopyBtn, &diagLogBtn, &diagCloseBtn }) addChildComponent (b);
+    diagCopyBtn.onClick = [this] { juce::SystemClipboard::copyTextToClipboard (diagText()); unm_diag::event (proc.mySlot(), "diagnostics copied to the clipboard"); };
+    diagLogBtn.onClick = [] { auto f = unm_diag::logFile(); if (f.existsAsFile()) f.revealToUser(); else f.getParentDirectory().revealToUser(); };
+    diagCloseBtn.onClick = [this] { setDiag (false); };
 
     helpBtn.setClickingTogglesState (true); helpBtn.setToggleState (true, juce::dontSendNotification);
     helpBtn.onClick = [this] { helpOn = helpBtn.getToggleState(); help.hide(); repaint(); };
@@ -272,10 +354,11 @@ UnmaskingView::UnmaskingView (UnmaskingProcessor& p) : proc (p), spectrum (p)
         for (int i = 0; i < jpk::lab::kNumRoles; ++i) m.addItem (i + 1, u8 (jpk::lab::roleName (i, false)), true, i == proc.getRole());
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&roleBtn), [this] (int r) { if (r > 0) { proc.setRole (r - 1); refreshTexts(); } });
     };
-    refBtn.onClick = [this] { showInstanceMenu (refBtn, false); };
+    refBtn.onClick = [this] { unm_diag::event (proc.mySlot(), "OVERLAP WITH button clicked"); showInstanceMenu (refBtn, false); };
     thisTabBtn.onClick = [this] { setRefView (false); };
     refTabBtn.onClick = [this]
     {
+        unm_diag::event (proc.mySlot(), "OTHER tab clicked");
         UnmaskingProcessor::EqValues probe;
         if (refView || rSlot < 0 || ! UnmaskingProcessor::remoteRead (rSlot, rGen, probe)) showInstanceMenu (refTabBtn, true);   // already on REF: click again to choose another
         else setRefView (true);
@@ -316,7 +399,7 @@ UnmaskingView::UnmaskingView (UnmaskingProcessor& p) : proc (p), spectrum (p)
             s.setDoubleClickReturnValue (true, k == 0 ? (b == 0 ? 100.0 : b == 1 ? 400.0 : b == 2 ? 2500.0 : 8000.0) : k == 1 ? 0.0 : (b == 0 || b == 3 ? 0.71 : 1.0));
             addAndMakeVisible (s);
             knobAtt[i] = std::make_unique<SA> (proc.apvts, k == 0 ? pid::freq (b) : k == 1 ? pid::gain (b) : pid::q (b), s);
-            // REF tab: the dial writes to the other instance (the attachment is dropped then, see setRefView)
+            // OTHER tab: the dial writes to the other instance (the attachment is dropped then, see setRefView)
             s.onDragStart = [this, b, k, i] { if (! refView) return; knobDown[i] = true; UnmaskingProcessor::remoteGesture (rSlot, rGen, b, k, true); };
             s.onValueChange = [this, b, k, i]
             {
@@ -355,10 +438,11 @@ juce::String shortRole (int r) { return r == (int) jpk::lab::Role::DrumBus ? juc
 
 juce::String UnmaskingView::refTarget() const { return rSlot >= 0 ? UnmaskingProcessor::slotName (rSlot, true) : juce::String(); }
 
-// The reference menu and the REF tab's chooser: one row per MSN030 in this process (number, role, track name, small spectrum, signal).
+// The OVERLAP WITH menu and the OTHER tab's chooser: one row per MSN030 in this process (number, role, track name, small spectrum, signal).
 void UnmaskingView::showInstanceMenu (juce::Component& target, bool forRemote)
 {
     juce::PopupMenu m;
+    m.addSectionHeader (forRemote ? "OTHER: CONTROL THE EQ OF" : "OVERLAP WITH");
     const int sel = forRemote ? (refView ? 100 + rSlot : -1) : (proc.getRefMode() == 0 ? 1 : proc.getRefMode() == 1 ? 2 : 100 + proc.getRefSlot());
     if (! forRemote)
     {
@@ -379,14 +463,37 @@ void UnmaskingView::showInstanceMenu (juce::Component& target, bool forRemote)
             it.customComponent = new InstanceRow (i, sel == 100 + i, ok, forRemote);
             m.addItem (it); ++count;
         }
-    if (count == 0) m.addItem (999, "NO OTHER MSN030 IN THIS PROCESS", false, false);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target), [this, forRemote] (int id)
+    if (count == 0) { m.addItem (999, "NO OTHER MSN030 IN THIS PROCESS", false, false); m.addItem (998, "(VST3 and AU instances do not see each other)", false, false); }
     {
-        if (id <= 0 || id == 999) return;
-        if (forRemote) { if (id >= 100 && id < 200) { rSlot = id - 100; rGen = UnmaskingProcessor::slotGen (rSlot); setRefView (true); } return; }
-        if (id == 1) proc.setRef (0, -1); else if (id == 2) proc.setRef (1, -1); else if (id >= 200 && id < 300) proc.setScRole (id - 200); else if (id >= 100) proc.setRef (2, id - 100);
-        refreshRefBtn(); repaint();
+        juce::String rows;
+        for (juce::PopupMenu::MenuItemIterator it (m); it.next();)
+        {
+            const auto& item = it.getItem();
+            if (item.itemID == 0 || item.isSectionHeader) continue;
+            const bool clickable = item.isEnabled && (item.customComponent == nullptr || item.customComponent->isTriggeredAutomatically());
+            rows << item.itemID << (clickable ? "" : "(no click)") << " ";
+        }
+        unm_diag::event (proc.mySlot(), juce::String (forRemote ? "OTHER" : "OVERLAP WITH") + " menu opened  item ids: " + rows.trim()
+                                        + "  (100+n = #n+1, 1 OFF, 2 SIDE-CHAIN, 200+r role)");
+    }
+    // SafePointer: if the editor is closed while the menu is open, the callback must not touch it (JUCE then also calls back with 0)
+    const int me = proc.mySlot();
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target), [sp = juce::Component::SafePointer<UnmaskingView> (this), forRemote, me] (int id)
+    {
+        if (sp == nullptr) { unm_diag::event (me, "menu callback id " + juce::String (id) + ": the editor was already closed, nothing done"); return; }
+        sp->onInstanceMenuResult (id, forRemote);
     });
+}
+
+void UnmaskingView::onInstanceMenuResult (int id, bool forRemote)
+{
+    juce::String what = id <= 0 ? "dismissed (no item)" : id == 1 ? "OFF" : id == 2 ? "SIDE-CHAIN INPUT" : (id >= 200 && id < 300) ? "side-chain role " + juce::String (id - 200)
+                      : (id >= 100 && id < 200) ? UnmaskingProcessor::slotName (id - 100) : "id " + juce::String (id);
+    unm_diag::event (proc.mySlot(), juce::String (forRemote ? "OTHER" : "OVERLAP WITH") + " menu callback  id " + juce::String (id) + " = " + what);
+    if (id <= 0 || id == 998 || id == 999) return;
+    if (forRemote) { if (id >= 100 && id < 200) { rSlot = id - 100; rGen = UnmaskingProcessor::slotGen (rSlot); setRefView (true); } return; }
+    if (id == 1) proc.setRef (0, -1); else if (id == 2) proc.setRef (1, -1); else if (id >= 200 && id < 300) proc.setScRole (id - 200); else if (id >= 100 && id < 200) proc.setRef (2, id - 100);
+    refreshRefBtn(); repaint();
 }
 
 // REF tab on: the dials stop following this plug-in's parameters and show / move the other instance's EQ. Off: they are attached again.
@@ -409,9 +516,10 @@ void UnmaskingView::setRefView (bool on)
                 knobDown[i] = false;
             }
         spectrum.setLocked (on);
+        if (! on) spectrum.setOther (false);
     }
     thisTabBtn.setToggleState (! refView, juce::dontSendNotification); refTabBtn.setToggleState (refView, juce::dontSendNotification);
-    refTabBtn.setButtonText (rSlot >= 0 ? "REF " + UnmaskingProcessor::slotName (rSlot) : juce::String ("REF"));
+    refTabBtn.setButtonText (rSlot >= 0 ? "OTHER " + UnmaskingProcessor::slotName (rSlot) : juce::String ("OTHER"));
     if (refView) pollRemote();
     help.hide(); repaint (toolsArea);
 }
@@ -421,6 +529,7 @@ void UnmaskingView::pollRemote()
     if (! refView) return;
     UnmaskingProcessor::EqValues v;
     if (! UnmaskingProcessor::remoteRead (rSlot, rGen, v)) { setRefView (false); return; }   // closed (or left My Mix): back to THIS
+    spectrum.setOther (true, v, rSlot, rGen);
     for (int b = 0; b < 4; ++b)
         for (int k = 0; k < 3; ++k)
         {
@@ -473,7 +582,7 @@ void UnmaskingView::refreshRefBtn()
 {
     juce::String t = "OFF";
     if (proc.getRefMode() == 1) t = "SIDE-CHAIN INPUT";
-    else if (proc.getRefMode() == 2) t = "INSTANCE " + UnmaskingProcessor::slotName (juce::jmax (0, proc.getRefSlot()));
+    else if (proc.getRefMode() == 2) t = "OVERLAP: " + UnmaskingProcessor::slotName (juce::jmax (0, proc.getRefSlot()));
     refBtn.setButtonText (t);
 }
 
@@ -561,12 +670,20 @@ void UnmaskingView::timerCallback()
         songBtn.setButtonText (tr_ ? juce::String ("DAW TRACK INPUT") : (pl ? u8 ("\xe2\x96\xb6 ") : juce::String()) + nm);
         songBtn.setEnabled (! tr_);
     }
-    vuShown = (vuSrc == 0 ? proc.vuInDb() : proc.vuDb()) + 18.0f;
+    vuShown = (vuSrc == 0 ? proc.vuInDb() : proc.vuDb()) + 18.0f;   // the needle: the processor's VU ballistics, every frame
+    {   // the number: 0.5 s smoothing on top, redrawn about 3 times a second so it can be read (starts from the current value after IN / OUT)
+        const double k = 1.0 - std::exp (-1.0 / (0.5 * 30.0));
+        if (vuNumSrc != vuSrc || vuNumSm < -80.0) { vuNumSrc = vuSrc; vuNumSm = vuShown; vuNumAt = 0.0; }
+        vuNumSm += ((double) vuShown - vuNumSm) * k;
+        if (now - vuNumAt >= 333.0) { vuNumAt = now; vuNumShown = (float) vuNumSm; }
+    }
     if (proc.isMyMix() && ++refStamp % 30 == 0) refreshRefBtn();
     if (proc.isMyMix()) { updateAdvice(); pollRemote(); } else if (refView) setRefView (false);
     if ((reading.nTop > 0 && proc.isMyMix()) != lastRank) { lastRank = ! lastRank; resized(); }
     undoBtn.setEnabled (proc.canUndo()); applyBtn.setEnabled (adv.canApply);
     spectrum.update (reading, overlapShown());
+    logResolution();
+    if (diagOn) diagPanel.repaint();
     repaint (cardArea); repaint (vuArea); repaint (readoutArea); repaint (judgeArea); if (proc.isMyMix()) repaint (toolsArea);
 }
 
@@ -581,6 +698,7 @@ void UnmaskingView::paint (juce::Graphics& g)
         g.drawText ("MSN030 UNMASKING", b.removeFromTop (barArea.getHeight() / 2 + 4).withTrimmedTop (4), juce::Justification::bottomLeft, false);
         g.setColour (col::sub); g.setFont (sans (11.0f));
         g.drawText (u8 ("Mix Study Note \xc2\xb7 EQ \xc2\xb7 v" JucePlugin_VersionString), b, juce::Justification::topLeft, false);
+        versionR = b.withHeight (16);   // Shift + click here = diagnostics panel
     }
     for (int i = 0; i < 4; ++i) if (sepX[i] > 0) drawBarSeparator (g, sepX[i], barArea);
     drawPanel (g, cardArea);
@@ -645,8 +763,19 @@ void UnmaskingView::paintVU (juce::Graphics& g)
     for (int d : { -20, -10, -5, 0, 3 }) s.ticks.push_back ({ frac (d), d > 0 ? "+" + juce::String (d) : (d == 0 ? juce::String ("0") : kMinus + juce::String (-d)), d >= 0 });
     s.hotFrom = frac (0.0); s.hotTo = 1.0f;
     s.needle = juce::jlimit (0.0f, 1.0f, frac ((double) vuShown));
-    s.valueText = vuShown > -40.0f ? signedNum (vuShown, 1) + " VU" : u8 ("\xe2\x80\x94");
-    drawFlatVU (g, juce::Rectangle<int> (vuArea.getX() + 16, vuArea.getY() + 48, vuArea.getWidth() - 32, vuArea.getHeight() - 56), s);
+    s.valueText = vuNumShown > -40.0f ? signedNum (vuNumShown, 1) + " VU" : u8 ("\xe2\x80\x94");
+    // only the scale is 1.22 x (arc radius, tick position / length, needle length); lines and text keep the 0.1.7 sizes. The tick labels sit outside
+    // the arc; the face is anchored to the panel bottom and its top labels fall between "VU METER" and the IN / OUT buttons (the panel size is unchanged)
+    drawFlatVU (g, juce::Rectangle<int> (vuArea.getX() + 16, vuArea.getY() + 40, vuArea.getWidth() - 32, juce::jmin (132, vuArea.getHeight() - 44)), s, 1.22f);
+}
+
+juce::String UnmaskingView::readoutWhy() const
+{
+    if (! proc.isMyMix()) return {};
+    if (unm_shared::usedCount() <= 1) return "No other MSN030 in this process / mixed formats (VST3 and AU do not see each other)";
+    if (reading.refState == 2) return "OVERLAP WITH: NO SIGNAL (choice kept, waiting)";
+    if (reading.refState == 3) return "OVERLAP WITH: CLOSED (pick again)";
+    return {};
 }
 
 void UnmaskingView::paintReadout (juce::Graphics& g)
@@ -685,10 +814,11 @@ void UnmaskingView::paintReadout (juce::Graphics& g)
                             else { ovHz = hzShort (reading.ov[0].lo) + u8 ("\xe2\x80\x93") + hzShort (reading.ov[0].hi); ovPct = juce::String (juce::roundToInt (reading.ov[0].degree * 100.0f)) + " %"; } }
         cell (0, 2, "Overlap", ovHz);
         cell (1, 2, "Overlap amount", ovPct);
-        if (unm_shared::usedCount() <= 1)
+        const auto why = readoutWhy();
+        if (why.isNotEmpty())
         {
             g.setColour (col::sub); g.setFont (sans (11.0f));
-            g.drawText ("No other MSN030 in this process", juce::Rectangle<int> (readoutArea.getX() + 16, readoutArea.getBottom() - 24, readoutArea.getWidth() - 32, 14), juce::Justification::centredLeft, false);
+            g.drawText (why, juce::Rectangle<int> (readoutArea.getX() + 16, readoutArea.getBottom() - 24, readoutArea.getWidth() - 32, 14), juce::Justification::centredLeft, true);
         }
     }
 }
@@ -697,9 +827,9 @@ juce::String UnmaskingView::helpTextFor (const juce::String& k) const
 {
     if (proc.isMyMix())
     {
-        if (k == "Overlap")        return tr ("リファレンスとこのトラックが「同時に」鳴っている帯域（1/3オクターブ単位）。約4秒の平均で、交互に鳴る音はかぶりと数えません。", "Bands where the reference and this track sound at the same time (1/3 octave), averaged over about 4 s. Sounds that take turns do not count.");
+        if (k == "Overlap")        return tr ("かぶりを調べる相手とこのトラックが「同時に」鳴っている帯域（1/3オクターブ単位）。約4秒の平均で、交互に鳴る音はかぶりと数えません。", "Bands where the OVERLAP WITH track and this track sound at the same time (1/3 octave), averaged over about 4 s. Sounds that take turns do not count.");
         if (k == "Overlap amount") return tr ("かぶっている帯域で、小さい方の音のうち、相手と同時に鳴っている割合。50%以上で「かぶり」として表示します。目安です。", "In the overlapping bands, the share of the quieter track's energy that sounds together with the other. From 50% it is shown as an overlap. A rule of thumb.");
-        if (k == "Instances")      return tr ("この DAW（同じプロセス）で動いている MSN030 の数。2つ以上あると、リファレンスや REF タブで別のトラックを選べます。別プロセスのホストでは見えません。", "How many MSN030 are running in this DAW (same process). With two or more you can pick another track as reference or in the REF tab. A host that runs plug-ins in separate processes hides them.");
+        if (k == "Instances")      return tr ("この DAW（同じプロセス）で動いている MSN030 の数。2つ以上あると、OVERLAP WITH や OTHER タブで別のトラックを選べます。別プロセスのホストでは見えません。", "How many MSN030 are running in this DAW (same process). With two or more you can pick another track in OVERLAP WITH or in the OTHER tab. A host that runs plug-ins in separate processes hides them.");
     }
     if (k == "Overlap")       return tr ("A と B が両方ともよく鳴っていて、居場所がぶつかっている帯域。上級では答え合わせまで表示しません。", "The band where A and B both sound strongly and fight for the same place. In advanced it stays hidden until ANSWER.");
     if (k == "B reduced")     return tr ("かぶっている帯域で、B の音量（エネルギー）がEQで何 dB 下がったか。大きいほど居場所が空きます。", "How many dB the EQ took B down (energy) inside the overlap. More = more room for A.");
@@ -720,7 +850,7 @@ void UnmaskingView::mouseMove (const juce::MouseEvent& e)
     }
     if (proc.isMyMix() && lastRank)
         for (int i = 0; i < 3; ++i)
-            if (rankR[i].contains (p) && i < reading.nTop) { help.showAt (rankR[i], "TOP OVERLAPS", tr ("全トラックの組み合わせで、かぶりの大きい順。クリックで、そのトラックの EQ を REF タブで遠隔操作できます。", "The biggest overlaps over every pair of tracks. Click to control that track's EQ remotely in the REF tab.")); return; }
+            if (rankR[i].contains (p) && i < reading.nTop) { help.showAt (rankR[i], "TOP OVERLAPS", tr ("全トラックの組み合わせで、かぶりの大きい順。クリックで、そのトラックの EQ を OTHER タブで遠隔操作できます。", "The biggest overlaps over every pair of tracks. Click to control that track's EQ remotely in the OTHER tab.")); return; }
     for (const auto& hc : helpCells)
         if (hc.first.contains (p)) { help.showAt (hc.first, hc.second, helpTextFor (hc.second)); return; }
     help.hide();
@@ -728,6 +858,7 @@ void UnmaskingView::mouseMove (const juce::MouseEvent& e)
 void UnmaskingView::mouseExit (const juce::MouseEvent&) { help.hide(); }
 void UnmaskingView::mouseDown (const juce::MouseEvent& e)
 {
+    if (e.mods.isShiftDown() && versionR.contains (e.getPosition())) { setDiag (! diagOn); return; }
     if (! proc.isMyMix() && autoR.contains (e.getPosition())) { proc.setAutoSource (! proc.isAutoSource()); repaint (autoR); }
     if (proc.isMyMix() && lastRank) for (int i = 0; i < 3; ++i) if (rankR[i].contains (e.getPosition())) pickRemoteFromPair (i);
 }
@@ -745,9 +876,9 @@ void UnmaskingView::setupHelp()
     c.hintTitle = [this] { return "HINT " + juce::String (proc.hints.opened) + " / 3"; };
     c.langTitle = [this] { return ja() ? juce::String ("JA") : juce::String ("EN"); };
     attachCommonHelp (help, c);
-    help.attach (refBtn, "REFERENCE", u8 ("スペクトラムに重ねる参照（A）。サイドチェイン入力か、同じ DAW 内の別の MSN030 を一覧（番号・Role・トラック名・小さなスペクトラム）から1クリックで選びます。選ぶと、かぶっている帯域の自動判定が始まります。"), u8 ("Reference (A) drawn over the spectrum: the side-chain input, or another MSN030 in the same DAW picked from a list (number, role, track name, small spectrum) in one click. Picking one starts the automatic overlap finder."));
+    help.attach (refBtn, "OVERLAP WITH", u8 ("かぶりを調べる相手（スペクトラムに重ねて表示）。サイドチェイン入力か、同じ DAW 内の別の MSN030 を一覧（番号・Role・トラック名・小さなスペクトラム）から1クリックで選びます。選ぶと、かぶっている帯域の自動判定が始まります。"), u8 ("The track to check overlap with (drawn over the spectrum): the side-chain input, or another MSN030 in the same DAW picked from a list (number, role, track name, small spectrum) in one click. Picking one starts the automatic overlap finder."));
     help.attach (thisTabBtn, "THIS", u8 ("このプラグインを挿したトラックの EQ を操作します。"), u8 ("Edit the EQ of the track this plug-in sits on."));
-    help.attach (refTabBtn, "REF", u8 ("別のトラックの MSN030 の EQ を、ここから遠隔操作します（同じ DAW の同じプロセス内のみ）。操作は相手のトラックのオートメーションとして記録され、相手の画面にも反映されます。もう一度押すと相手を選び直せます。"), u8 ("Control the EQ of another track's MSN030 from here (same DAW, same process only). Moves are recorded as that track's automation and show on its screen. Press again to pick another track."));
+    help.attach (refTabBtn, "OTHER", u8 ("別のトラックの MSN030 の EQ を、ここから遠隔操作します（同じ DAW の同じプロセス内のみ）。操作は相手のトラックのオートメーションとして記録され、相手の画面にも反映されます。もう一度押すと相手を選び直せます。"), u8 ("Control the EQ of another track's MSN030 from here (same DAW, same process only). Moves are recorded as that track's automation and show on its screen. Press again to pick another track."));
     help.attach (applyBtn, "APPLY", u8 ("アドバイスの候補を、該当トラックの Peak バンドに入れます（Freq=かぶりの中心、Gain=提案値、Q=既定）。1回に1バンドだけ。UNDO で戻せます。"), u8 ("Puts the advised cut into a Peak band of the track it names (Freq = overlap centre, Gain = the suggestion, Q = default). One band per press. UNDO takes it back."));
     help.attach (undoBtn, "UNDO", u8 ("直前の APPLY の前の値（Freq・Gain・Q）に戻します。"), u8 ("Restores the Freq, Gain and Q the band had before the last APPLY."));
     const char* bn[4] { "LOW SHELF", "PEAK 1", "PEAK 2", "HIGH SHELF" };
@@ -824,7 +955,7 @@ void UnmaskingView::paintLeftMyMix (juce::Graphics& g)
                       "Runs on the DAW input as a real EQ. No score, no judging. All bands start at 0 dB and do nothing. Find where tracks overlap in the graph, and cut to give each its place."),
                descR, sans (13.0f), col::sub, 8, 1.3f);
     drawCaps (g, "TRACK ROLE", roleLabelR);
-    drawCaps (g, "REFERENCE", refLabelR);
+    drawCaps (g, "OVERLAP WITH", refLabelR);
     if (proc.getRefMode() == 1 && ! proc.sideChainConnected())
     {
         g.setColour (col::target); g.setFont (sans (11.0f));
@@ -886,7 +1017,9 @@ void UnmaskingView::paintGuide (juce::Graphics& g)
     auto textR = r.withBottom (adviceR.getBottom() - 16);
     auto noteR_ = juce::Rectangle<int> (adviceR.getX(), adviceR.getBottom() - 14, adviceR.getWidth(), 14);
     juce::String t; juce::Colour tc = col::text;
-    if (! reading.ovOn) { t = tr ("REFERENCE を選ぶと、かぶっている帯域を自動で探します（目安）。サイドチェイン、または同じ DAW の別の MSN030 を選べます。", "Pick a REFERENCE and the overlapping bands are found automatically (a rule of thumb): the side-chain, or another MSN030 in the same DAW."); tc = col::sub; }
+    if (! reading.ovOn) { t = tr ("OVERLAP WITH で相手を選ぶと、かぶっている帯域を自動で探します（目安）。サイドチェイン、または同じ DAW の別の MSN030 を選べます。", "Pick a track in OVERLAP WITH and the overlapping bands are found automatically (a rule of thumb): the side-chain, or another MSN030 in the same DAW."); tc = col::sub; }
+    else if (reading.refState == 2) { t = tr ("かぶりを調べる相手の MSN030 に信号がありません（停止中・無音・トラック非アクティブ）。選択は保持され、鳴り始めると自動で測定します。", "The OVERLAP WITH MSN030 has no signal (stopped, silent or inactive track). The choice is kept and measuring starts when it sounds."); tc = col::sub; }
+    else if (reading.refState == 3) { t = tr ("かぶりを調べる相手のインスタンスが閉じられました。もう一度 OVERLAP WITH から選んでください。", "The OVERLAP WITH instance was closed. Pick it again from OVERLAP WITH."); tc = col::sub; }
     else if (! reading.ovReady) { t = tr ("測定中です。両方のトラックが約1.5秒鳴ると表示します。", "Measuring. Both tracks need to sound for about 1.5 s."); tc = col::sub; }
     else if (adv.none) { t = tr ("大きな被りはありません（目安）。交互に鳴る音は、かぶりに数えません。", "No large overlap (a rule of thumb). Sounds that take turns do not count as overlap."); }
     else t = adv.text;
@@ -982,6 +1115,13 @@ void UnmaskingView::paintJudge (juce::Graphics& g)
 void UnmaskingView::resized()
 {
     const int W = getWidth(), H = getHeight();
+    {
+        diagPanel.setBounds (dim::outerX, dim::outerTop + dim::barH + 8, W - 2 * dim::outerX, H - (dim::outerTop + dim::barH + 8) - 28);
+        const auto r = diagPanel.getBounds();
+        diagCloseBtn.setBounds (r.getRight() - 16 - 90, r.getY() + 10, 90, 26);
+        diagLogBtn.setBounds (diagCloseBtn.getX() - 8 - 150, r.getY() + 10, 150, 26);
+        diagCopyBtn.setBounds (diagLogBtn.getX() - 8 - 90, r.getY() + 10, 90, 26);
+    }
     barArea = { dim::outerX, dim::outerTop, W - 2 * dim::outerX, dim::barH };
     const int top = barArea.getBottom() + dim::panelGap, bottom = H - 24;
     cardArea = { dim::outerX, top, dim::leftW, bottom - top };
@@ -1093,3 +1233,99 @@ void UnmaskingView::resized()
 }
 
 juce::AudioProcessorEditor* UnmaskingProcessor::createEditor() { return new UnmaskingEditor (*this); }
+
+// ---- diagnostics panel (v0.1.9) -------------------------------------------------------------------------------------------------------------
+void UnmaskingView::setDiag (bool on)
+{
+    diagOn = on;
+    diagPanel.setVisible (on);
+    for (auto* b : { &diagCopyBtn, &diagLogBtn, &diagCloseBtn }) b->setVisible (on);
+    if (on) { diagPanel.toFront (false); for (auto* b : { &diagCopyBtn, &diagLogBtn, &diagCloseBtn }) b->toFront (false); help.hide(); }
+    unm_diag::event (proc.mySlot(), on ? "diagnostics panel opened" : "diagnostics panel closed");
+}
+
+// Logs every change of what the choice resolves to (none / side-chain / instance n live, silent, closed).
+void UnmaskingView::logResolution()
+{
+    if (! proc.isMyMix()) return;
+    const int code = reading.refKind * 10000 + reading.refState * 100 + (reading.refSlot + 1);
+    if (code == lastResolved) return;
+    lastResolved = code;
+    juce::String t = "resolved: ";
+    if (reading.refKind == 0) t << "none";
+    else if (reading.refKind == 1) t << "side-chain input";
+    else t << UnmaskingProcessor::slotName (juce::jmax (0, reading.refSlot)) << (reading.refState == 1 ? "  LIVE" : reading.refState == 2 ? "  NO SIGNAL (kept)" : reading.refState == 3 ? "  CLOSED / REPLACED" : "");
+    t << "  (refMode " << proc.getRefMode() << ", refSlot " << proc.getRefSlot() << ")";
+    unm_diag::event (proc.mySlot(), t);
+}
+
+juce::String UnmaskingView::diagText() const
+{
+    using namespace unm_shared;
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    const int me = proc.mySlot();
+    auto pad = [] (juce::String x, int n) { while (x.length() < n) x << " "; return x; };
+    juce::String t;
+    t << "MSN030 DIAGNOSTICS  v" JucePlugin_VersionString "   (Shift + click on the version text, or CLOSE, to hide)\n\n";
+    t << pad ("process id", 16) << unm_diag::pid() << "\n";
+    t << pad ("format", 16) << proc.formatName() << "\n";
+    t << pad ("host", 16) << UnmaskingProcessor::hostName() << "\n";
+    t << pad ("registry addr", 16) << "0x" << juce::String::toHexString ((juce::pointer_sized_int) (void*) &slots()) << "   (VST3 and AU each have their own: different address = cannot see each other)\n";
+    t << pad ("this instance", 16) << (me >= 0 ? "#" + juce::String (me + 1) + "  gen " + juce::String (slots()[(size_t) me].gen.load()) : juce::String ("NOT REGISTERED (16 slots full)"))
+      << "   prepared " << (proc.wasPrepared() ? "yes" : "NO") << "   mode " << (proc.isMyMix() ? "MY MIX" : "LESSONS") << "\n";
+    t << pad ("registered", 16) << usedCount() << "\n";
+    const int rm = proc.getRefMode(), rs = proc.getRefSlot();
+    t << pad ("choice", 16) << "refMode " << rm << (rm == 0 ? " (off)" : rm == 1 ? " (side-chain)" : " (another instance)") << "   refSlot " << (rs >= 0 ? "#" + juce::String (rs + 1) : juce::String ("-"))
+      << "   refGen " << (int) proc.getRefGen() << "\n";
+    juce::String res = reading.refKind == 0 ? juce::String ("none") : reading.refKind == 1 ? juce::String ("side-chain input")
+                     : UnmaskingProcessor::slotName (juce::jmax (0, reading.refSlot)) + (reading.refState == 1 ? "  LIVE" : reading.refState == 2 ? "  NO SIGNAL (kept)" : reading.refState == 3 ? "  CLOSED / REPLACED" : "");
+    t << pad ("resolved", 16) << res << "   spectrum drawn " << (reading.hasA ? "yes" : "no") << "   overlap " << (reading.ovOn ? (reading.ovReady ? "measured" : "waiting") : "off") << "\n";
+    t << pad ("button", 16) << refBtn.getButtonText() << "\n";
+    t << pad ("legend", 16) << (spectrum.legendText().isEmpty() ? juce::String ("-") : spectrum.legendText()) << "\n";
+    t << pad ("log file", 16) << unm_diag::logFile().getFullPathName() << "\n\n";
+    t << "SLOT USED ROLE          GEN  AGE(ms)  LEVEL  PROC NAME\n";
+    {
+        const juce::ScopedLock sl (registryLock());
+        for (int i = 0; i < kSlots; ++i)
+        {
+            auto& s = slots()[(size_t) i];
+            const bool u = s.used.load();
+            const double st = s.stamp.load();
+            t << pad ("#" + juce::String (i + 1) + (i == me ? "*" : ""), 5) << pad (u ? "yes" : "-", 5)
+              << pad (u ? juce::String::fromUTF8 (jpk::lab::roleName (s.role.load(), false)) : juce::String ("-"), 14)
+              << pad (juce::String ((int) s.gen.load()), 5)
+              << pad (! u ? juce::String ("-") : st <= 0.0 ? juce::String ("never") : juce::String (juce::roundToInt (now - st)), 9)
+              << pad (u ? juce::String (s.inDb.load(), 1) : juce::String ("-"), 7)
+              << pad (u ? (s.proc != nullptr ? "yes" : "NULL") : "-", 5) << (u ? s.name : juce::String()) << "\n";
+        }
+    }
+    t << "(* = this instance. AGE = ms since it last published a spectrum; never = it has not processed audio yet)\n";
+    t << "--- EVENTS (newest last) ---\n";
+    for (auto& l : unm_diag::recent()) t << l << "\n";
+    return t;
+}
+
+void UnmaskingView::DiagPanel::paint (juce::Graphics& g)
+{
+    g.setColour (col::bg.withAlpha (0.97f)); g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
+    g.setColour (col::target); g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (1.0f), 6.0f, 2.0f);
+    if (! text) return;
+    const auto all = text();
+    const auto left = all.upToFirstOccurrenceOf ("--- EVENTS", false, false), right = all.fromFirstOccurrenceOf ("--- EVENTS", true, false);
+    auto drawCol = [&] (const juce::String& s, juce::Rectangle<int> r, float size)
+    {
+        juce::StringArray lines; lines.addLines (s);
+        g.setFont (mono (size)); const int lh = juce::roundToInt (size * 1.32f);
+        for (auto& l : lines)
+        {
+            if (r.getHeight() < lh) break;
+            g.setColour (l.startsWith ("MSN030 DIAG") || l.startsWith ("SLOT") || l.startsWith ("---") ? col::target : col::text);
+            g.drawText (l, r.removeFromTop (lh), juce::Justification::centredLeft, false);
+        }
+    };
+    auto r = getLocalBounds().reduced (16, 14);
+    const int lw = juce::jmin (760, r.getWidth() / 2 + 40);
+    drawCol (left, r.removeFromLeft (lw), 12.0f);
+    r.removeFromLeft (16); r.removeFromTop (34);
+    drawCol (right, r, 11.0f);
+}

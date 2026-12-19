@@ -8,3 +8,4 @@ cmake -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
   -DJUCE_PATH=$HOME/Documents/jpkplugins/JUCE
 cmake --build build --config Release -j$(sysctl -n hw.ncpu)
 ./build/ProcTest_artefacts/Release/ProcTest | tee run.log
+./build/UiTest_artefacts/Release/UiTest | tee ui.log

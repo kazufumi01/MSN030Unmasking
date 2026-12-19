@@ -26,6 +26,32 @@ UnmaskingProcessor::UnmaskingProcessor()
     uiState.setProperty ("mode", modeA.load(), nullptr);
     pairs.resize ((size_t) unm_shared::kSlots * (size_t) unm_shared::kSlots); pairGen.assign (pairs.size(), 0u);
     slotIdx = unm_shared::acquire (this);
+    unm_diag::event (slotIdx, "registered  gen " + juce::String (slotIdx >= 0 ? unm_shared::slots()[(size_t) slotIdx].gen.load() : 0u) + "  format " + formatName()
+                              + "  host " + hostName() + "  registry " + juce::String::toHexString ((juce::pointer_sized_int) (void*) &unm_shared::slots())
+                              + "  registered now " + juce::String (unm_shared::usedCount()));
+}
+
+UnmaskingProcessor::~UnmaskingProcessor()
+{
+    unm_diag::event (slotIdx, "released (instance destroyed)");
+    unm_shared::release (slotIdx);
+}
+
+void UnmaskingProcessor::updateTrackProperties (const TrackProperties& p)
+{
+    if (slotIdx >= 0 && p.name.has_value())
+    {
+        { const juce::ScopedLock sl (unm_shared::registryLock()); unm_shared::slots()[(size_t) slotIdx].name = *p.name; }
+        unm_diag::event (slotIdx, "track name from host: " + *p.name);
+    }
+}
+
+void UnmaskingProcessor::setRef (int mode, int slot)
+{
+    refMode = mode; refSlot = slot;
+    refGen = (mode == 2 && slot >= 0 && slot < unm_shared::kSlots) ? unm_shared::slots()[(size_t) slot].gen.load() : 0u;
+    uiState.setProperty ("refMode", mode == 1 ? 1 : 0, nullptr);
+    unm_diag::event (slotIdx, "setRef  mode " + juce::String (mode) + "  slot " + (slot >= 0 ? "#" + juce::String (slot + 1) : juce::String ("-")) + "  gen " + juce::String (refGen.load()));
 }
 
 APVTS::ParameterLayout UnmaskingProcessor::createLayout()
@@ -98,6 +124,7 @@ void UnmaskingProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     synth.setVariation (getStyle()); synth.resetPosition();
     msIn = msOut = msVu = msVuIn = msInSlow = msOutSlow = 0.0;
     fade = 0.0f; bypassUsed = false; sinceReading = 0;
+    unm_diag::event (slotIdx, "prepareToPlay  " + juce::String (sampleRate, 0) + " Hz  block " + juce::String (samplesPerBlock));
 }
 
 // Where do A and B overlap? From the loops themselves: the 4 neighbouring 1/3-octave bands (inside the mission's search range)
@@ -258,12 +285,17 @@ void UnmaskingProcessor::publish()
         if (mode == 1 && scActive) { r.hasA = true; r.refKind = 1; }
         else if (mode == 2)
         {
+            // The choice is kept whether or not the other instance sounds; only a closed / replaced instance (generation changed) ends it.
             const int j = refSlot.load();
-            if (j >= 0 && j < unm_shared::kSlots && j != slotIdx && unm_shared::slots()[(size_t) j].used.load()
-                && juce::Time::getMillisecondCounterHiRes() - unm_shared::slots()[(size_t) j].stamp.load() < 1500.0)
+            if (j >= 0 && j < unm_shared::kSlots && j != slotIdx)
             {
-                for (int i = 0; i < kPts; ++i) r.a[(size_t) i] = unm_shared::slots()[(size_t) j].pts[(size_t) i].load();
-                r.hasA = true; r.refKind = 2; r.refSlot = j;
+                auto& sj = unm_shared::slots()[(size_t) j];
+                if (sj.used.load() && sj.gen.load() == refGen.load())
+                {
+                    for (int i = 0; i < kPts; ++i) r.a[(size_t) i] = sj.pts[(size_t) i].load();
+                    r.hasA = true; r.refKind = 2; r.refSlot = j; r.refState = unm_shared::sounding (j) ? 1 : 2;
+                }
+                else { r.refKind = 2; r.refSlot = j; r.refState = 3; }
             }
         }
     }
@@ -454,7 +486,10 @@ void UnmaskingProcessor::setStateInformation (const void* data, int size)
     autoSrc = (bool) uiState.getProperty ("autoSrc", true);
     missionA = juce::jlimit (0, (int) um::missions().size() - 1, (int) uiState.getProperty ("mission", 0));
     styleA = juce::jlimit (0, StemSynth::kNumVariations - 1, (int) uiState.getProperty ("style", 0));
+    const int oldMode = refMode.load(), oldSlot = refSlot.load();
     refMode = (int) uiState.getProperty ("refMode", 0) == 1 ? 1 : 0; refSlot = -1;
+    unm_diag::event (slotIdx, "setStateInformation (host restored the state)  ref before: mode " + juce::String (oldMode) + " slot " + juce::String (oldSlot)
+                              + "  after: mode " + juce::String (refMode.load()) + " slot -1");
     if (startMode == jpk::lab::Mode::MyMix) jpk::lab::MyMixSnapshot::restore (apvts, uiState);
     else if (! jpk::lab::MyMixSnapshot::has (uiState)) jpk::lab::MyMixSnapshot::save (apvts, uiState, toolIds());
 }
@@ -468,7 +503,7 @@ void UnmaskingProcessor::updateOverlap (Reading& r)
     const int mode = refMode.load();
     if (mode == 0 || slotIdx < 0) return;
     const double now = juce::Time::getMillisecondCounterHiRes();
-    auto fresh = [&] (int j) { return j >= 0 && j < kSlots && slots()[(size_t) j].used.load() && now - slots()[(size_t) j].stamp.load() < 1500.0; };
+    auto fresh = [&] (int j) { return j >= 0 && j < kSlots && slots()[(size_t) j].used.load() && now - slots()[(size_t) j].stamp.load() < 1500.0; };   // sounding now (measuring only)
     float mine[unm_ov::kBands]; for (int k = 0; k < unm_ov::kBands; ++k) mine[k] = (float) anBf.energy (unm_ov::bandLo (k), unm_ov::bandHi (k));
     auto toRegion = [] (const unm_ov::Region& g) { Reading::OvRegion o; o.lo = (float) g.lo; o.hi = (float) g.hi; o.degree = g.degree; return o; };
     unm_ov::Region rg[unm_ov::kMaxRegions];
@@ -485,7 +520,7 @@ void UnmaskingProcessor::updateOverlap (Reading& r)
     // another instance: all pairs among the instances that are sounding now
     int ids[kSlots], n = 0;
     for (int j = 0; j < kSlots; ++j) if (j == slotIdx || fresh (j)) ids[n++] = j;
-    r.nInst = n;
+    r.nInst = std::max (1, usedCount());   // every registered instance, sounding or not
     auto eOf = [&] (int j, float* out) { if (j == slotIdx) { for (int k = 0; k < unm_ov::kBands; ++k) out[k] = mine[k]; } else for (int k = 0; k < unm_ov::kBands; ++k) out[k] = slots()[(size_t) j].eb[(size_t) k].load(); };
     float ea[unm_ov::kBands], eb[unm_ov::kBands];
     for (int x = 0; x < n; ++x)
@@ -498,10 +533,11 @@ void UnmaskingProcessor::updateOverlap (Reading& r)
             eOf (i, ea); eOf (j, eb); p.push (ea, eb, publishDt);
         }
     const int ref = refSlot.load();
-    if (ref >= 0 && ref != slotIdx && fresh (ref))
+    if (ref >= 0 && ref != slotIdx && ref < kSlots && slots()[(size_t) ref].used.load() && slots()[(size_t) ref].gen.load() == refGen.load())
     {
         auto& p = pairs[(size_t) (std::min (ref, slotIdx) * kSlots + std::max (ref, slotIdx))];
-        r.ovReady = p.ready(); r.ovRoleRef = slots()[(size_t) ref].role.load();
+        r.ovReady = p.ready() && fresh (ref);   // the other one is silent / not processing: wait (the choice stays)
+        r.ovRoleRef = slots()[(size_t) ref].role.load();
         r.ovN = p.regions (rg, 3); for (int i = 0; i < r.ovN; ++i) r.ov[(size_t) i] = toRegion (rg[i]);
     }
     if (n >= 3)

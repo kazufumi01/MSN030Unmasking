@@ -10,6 +10,7 @@
 #include "Missions.h"
 #include "Overlap.h"
 #include "Advice.h"
+#include "Diag.h"
 
 namespace pid
 {
@@ -62,6 +63,8 @@ inline void release (int i)
     const juce::ScopedLock sl (registryLock());
     auto& s = slots()[(size_t) i]; s.proc = nullptr; s.used = false; s.name = {};
 }
+// Registered = listed and selectable at any time. Sounding = it has published within the last 1.5 s (display only: never a condition for choosing it).
+inline bool sounding (int j) { return j >= 0 && j < kSlots && slots()[(size_t) j].used.load() && juce::Time::getMillisecondCounterHiRes() - slots()[(size_t) j].stamp.load() < 1500.0; }
 inline int usedCount() { int n = 0; for (auto& s : slots()) if (s.used.load()) ++n; return n; }
 }
 
@@ -69,11 +72,11 @@ class UnmaskingProcessor : public juce::AudioProcessor
 {
 public:
     UnmaskingProcessor();
-    ~UnmaskingProcessor() override { unm_shared::release (slotIdx); }
-    void updateTrackProperties (const TrackProperties& p) override { if (slotIdx >= 0 && p.name.has_value()) { const juce::ScopedLock sl (unm_shared::registryLock()); unm_shared::slots()[(size_t) slotIdx].name = *p.name; } }
+    ~UnmaskingProcessor() override;
+    void updateTrackProperties (const TrackProperties& p) override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override { unm_diag::event (slotIdx, "releaseResources"); }
     bool isBusesLayoutSupported (const BusesLayout&) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
@@ -154,6 +157,7 @@ public:
         std::array<float, kPts> a {}, bd {}, bw {};
         bool hasA = false;
         int refKind = 0;               // My Mix: 0 none, 1 side-chain, 2 another instance
+        int refState = 0;              // another instance: 0 not chosen, 1 live, 2 chosen but silent / not processing (last spectrum is kept), 3 gone (closed or replaced)
         int refSlot = -1;
         // ---- My Mix overlap (frame-by-frame coincidence of the reference and this track) ----
         struct OvRegion { float lo = 0.0f, hi = 0.0f, degree = 0.0f; };
@@ -173,7 +177,12 @@ public:
     // ---- My Mix reference (the "A" spectrum): off / side-chain input / another instance ----
     int getRefMode() const { return refMode.load(); }
     int getRefSlot() const { return refSlot.load(); }
-    void setRef (int mode, int slot) { refMode = mode; refSlot = slot; uiState.setProperty ("refMode", mode == 1 ? 1 : 0, nullptr); }
+    void setRef (int mode, int slot);
+    uint32_t getRefGen() const { return refGen.load(); }
+    /** Diagnostics (v0.1.9): plug-in format and host, as JUCE reports them. */
+    juce::String formatName() const { return juce::AudioProcessor::getWrapperTypeDescription (wrapperType); }
+    static juce::String hostName() { return juce::PluginHostType().getHostDescription(); }
+    bool wasPrepared() const { return core != nullptr; }
     bool sideChainConnected() const { auto* b = getBus (true, 1); return b != nullptr && b->isEnabled(); }
     int mySlot() const { return slotIdx; }
     /** "#2 Vocal" (+ the host's track name when the host gives it). Always English: it is a name on a button. */
@@ -212,7 +221,7 @@ private:
     void publish();
     void pushLevels (int n);
 
-    std::atomic<int> modeA { 0 }, missionA { 0 }, styleA { 0 }, refMode { 0 }, refSlot { -1 };
+    std::atomic<int> modeA { 0 }, missionA { 0 }, styleA { 0 }, refMode { 0 }, refSlot { -1 }; std::atomic<uint32_t> refGen { 0 };
     int slotIdx = -1; bool scActive = false;
     struct Undo { bool valid = false; int slot = -1; uint32_t gen = 0; int band = 0; float f = 0, g = 0, q = 0; juce::String label; } undo;
     unm_ov::FastBands anAf, anBf;                    // unsmoothed band energies for the overlap finder

@@ -17,6 +17,7 @@ static void run (UnmaskingProcessor& p, double sec, float* firstBlock = nullptr)
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
+    unm_diag::log().fileOn = false;
     auto& prefs = ZoomPrefs::file();
     const auto savedPassed = prefs.getValue ("MSN030Unmasking.passed"), savedHints = prefs.getValue ("MSN030Unmasking.hints");
     // T1: My Mix, flat = bit-identical output
@@ -169,6 +170,53 @@ int main()
                   "T4o writing to a destroyed instance is refused (no crash)");
             UnmaskingProcessor c; c.setPlayConfigDetails (2, 2, fs, 512); c.prepareToPlay (fs, 512);   // may take the same slot: the old generation must not reach it
             check (c.mySlot() != slot || ! UnmaskingProcessor::remoteSet (slot, gen, 1, 1, -3.0f), "T4p a new instance in the old slot is not reached with the old generation");
+        }
+    }
+    // T5: choosing another MSN030 as the reference must work whatever the DAW is doing (stopped / silent / only one side sounding / instance closed)
+    {
+        using R = jpk::lab::Role; const double fs = 48000.0, twoPi = 6.283185307179586;
+        auto steady = [&] (double t, double f) { return (float) (0.4 * std::sin (twoPi * f * t) + 0.15 * std::sin (twoPi * 2 * f * t)); };
+        auto fill = [&] (juce::AudioBuffer<float>& b, long n0, double f, bool silent) { for (int i = 0; i < 512; ++i) { const float v = silent ? 0.0f : steady ((double) (n0 + i) / fs, f); for (int c = 0; c < 2; ++c) b.setSample (c, i, v); } };
+        auto mk = [&] (UnmaskingProcessor& p, int role) { p.setPlayConfigDetails (2, 2, fs, 512); p.prepareToPlay (fs, 512); p.setRole (role); };
+        juce::MidiBuffer midi; juce::AudioBuffer<float> bb (2, 512), ba (2, 512), bc (2, 512);
+        {   // three instances, a and c never processed (transport stopped, tracks asleep): all registered, the choice sticks, nothing crashes
+            UnmaskingProcessor a, b, c; mk (a, (int) R::Kick); mk (b, (int) R::Bass); mk (c, (int) R::Vocal);
+            b.setRef (2, c.mySlot());
+            for (int k = 0; k < 60; ++k) { fill (bb, k * 512L, 80.0, true); b.processBlock (bb, midi); }
+            const auto r = b.reading();
+            check (unm_shared::usedCount() >= 3 && a.mySlot() >= 0 && c.mySlot() >= 0 && b.getRefMode() == 2 && b.getRefSlot() == c.mySlot(), "T5a stopped: all instances are registered and the choice is kept");
+            check (r.refKind == 2 && r.refSlot == c.mySlot() && r.refState == 2 && r.hasA && r.nInst >= 3 && ! r.ovReady, "T5b the unprocessed reference reads as NO SIGNAL (state 2), not as 'unselected'", "state " + juce::String (r.refState) + " inst " + juce::String (r.nInst));
+        }
+        {   // both process, but silence: the reference is live, the overlap just waits
+            UnmaskingProcessor a, b; mk (a, (int) R::Kick); mk (b, (int) R::Bass); b.setRef (2, a.mySlot());
+            for (int k = 0; k < 120; ++k) { fill (ba, k * 512L, 80.0, true); fill (bb, k * 512L, 80.0, true); a.processBlock (ba, midi); b.processBlock (bb, midi); }
+            const auto r = b.reading();
+            check (r.refState == 1 && r.hasA && r.refSlot == a.mySlot() && ! r.ovReady, "T5c both silent: reference live, overlap waits", "state " + juce::String (r.refState));
+        }
+        {   // only the reference sounds, then stops; the choice survives, and measuring starts as soon as both sound
+            UnmaskingProcessor a, b; mk (a, (int) R::Vocal); mk (b, (int) R::Inst); b.setRef (2, a.mySlot());
+            long n = 0;
+            for (int k = 0; k < 120; ++k, n += 512) { fill (ba, n, 3000.0, false); fill (bb, n, 3000.0, true); a.processBlock (ba, midi); b.processBlock (bb, midi); }
+            check (b.reading().refState == 1 && ! b.reading().ovReady, "T5d only the reference sounds: live, no overlap yet");
+            juce::Thread::sleep (1700);   // the reference stops being processed (DAW stopped)
+            for (int k = 0; k < 12; ++k, n += 512) { fill (bb, n, 3000.0, false); b.processBlock (bb, midi); }
+            check (b.getRefMode() == 2 && b.getRefSlot() == a.mySlot() && b.reading().refState == 2 && b.reading().hasA, "T5e the reference stopped: choice kept (state 2), last spectrum still drawn");
+            for (int k = 0; k < 400; ++k, n += 512) { fill (ba, n, 3000.0, false); fill (bb, n, 3000.0, false); a.processBlock (ba, midi); b.processBlock (bb, midi); }
+            const auto r = b.reading();
+            check (r.refState == 1 && r.ovReady && r.ovN > 0 && r.ov[0].lo <= 3000.0f && r.ov[0].hi >= 3000.0f, "T5f the reference comes back: overlap is measured (Vocal 3k x Inst 3k)", r.ovN > 0 ? juce::String (r.ov[0].lo, 0) + "-" + juce::String (r.ov[0].hi, 0) : "none");
+        }
+        {   // the reference closes, and a new instance may take the old slot: state 3, never silently re-bound
+            UnmaskingProcessor b; mk (b, (int) R::Bass);
+            int slot = -1;
+            { UnmaskingProcessor a; mk (a, (int) R::Kick); slot = a.mySlot(); b.setRef (2, slot); for (int k = 0; k < 10; ++k) { fill (ba, k * 512L, 60.0, false); a.processBlock (ba, midi); fill (bb, k * 512L, 80.0, false); b.processBlock (bb, midi); } }
+            for (int k = 0; k < 10; ++k) { fill (bb, k * 512L, 80.0, false); b.processBlock (bb, midi); }
+            check (b.reading().refState == 3 && b.getRefMode() == 2, "T5g the reference closed: state 3, mode kept");
+            UnmaskingProcessor c; mk (c, (int) R::Vocal);
+            for (int k = 0; k < 10; ++k) { fill (bc, k * 512L, 60.0, false); c.processBlock (bc, midi); fill (bb, k * 512L, 80.0, false); b.processBlock (bb, midi); }
+            check (b.reading().refState == 3 && ! b.reading().hasA, "T5h a new instance in the old slot is not taken as the reference", "slot " + juce::String (slot) + " new " + juce::String (c.mySlot()));
+            b.setRef (2, c.mySlot());
+            for (int k = 0; k < 10; ++k) { fill (bc, k * 512L, 60.0, false); c.processBlock (bc, midi); fill (bb, k * 512L, 80.0, false); b.processBlock (bb, midi); }
+            check (b.reading().refState == 1, "T5i choosing it again works");
         }
     }
     prefs.setValue ("MSN030Unmasking.passed", savedPassed); prefs.setValue ("MSN030Unmasking.hints", savedHints); prefs.saveIfNeeded();
