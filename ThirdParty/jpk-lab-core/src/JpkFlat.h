@@ -477,12 +477,18 @@ struct VUSpec
     juce::String valueText;      // under the pivot (mono 22)
 };
 /** Flat VU face: dark arc, red hot zone, white needle with a round pivot, ticks with labels inside. Ballistics belong to the caller. */
-inline void drawFlatVU (juce::Graphics& g, juce::Rectangle<int> area, const VUSpec& s)
+/** scale = 1: the original look (labels inside the arc), unchanged for every product.
+    scale > 1: only the geometry grows (arc radius, tick position and length, needle length); line widths and text sizes stay as they are.
+    The tick labels then sit outside the arc (so the needle never covers them) and the face is anchored to the bottom of the area
+    (pivot 36 px above it, value text below the pivot); the outer labels may reach up to ~10 px above the area's top. */
+inline void drawFlatVU (juce::Graphics& g, juce::Rectangle<int> area, const VUSpec& s, float scale = 1.0f)
 {
     const float half = 1.20f;   // half span in radians (about 138 degrees)
     const float W = (float) area.getWidth();
-    const float Rr = juce::jmax (20.0f, juce::jmin (W * 0.5f - 24.0f, (float) area.getHeight() - 66.0f));
-    const juce::Point<float> pivot ((float) area.getCentreX(), (float) area.getY() + 24.0f + Rr);
+    const bool big = scale > 1.0f;
+    const float R0 = juce::jmax (20.0f, juce::jmin (W * 0.5f - 24.0f, (float) area.getHeight() - 66.0f));
+    const float Rr = big ? juce::jmin (R0 * scale, W * 0.5f - 44.0f) : R0;
+    const juce::Point<float> pivot ((float) area.getCentreX(), big ? (float) area.getBottom() - 36.0f : (float) area.getY() + 24.0f + Rr);
     auto pt = [&] (float pos, float rad) { const float a = (pos * 2.0f - 1.0f) * half; return juce::Point<float> (pivot.x + rad * std::sin (a), pivot.y - rad * std::cos (a)); };
     juce::Path arc; arc.addCentredArc (pivot.x, pivot.y, Rr, Rr, 0.0f, -half, half, true);
     g.setColour (col::line); g.strokePath (arc, juce::PathStrokeType (5.0f));
@@ -491,18 +497,19 @@ inline void drawFlatVU (juce::Graphics& g, juce::Rectangle<int> area, const VUSp
         juce::Path hot; hot.addCentredArc (pivot.x, pivot.y, Rr, Rr, 0.0f, (s.hotFrom * 2.0f - 1.0f) * half, (s.hotTo * 2.0f - 1.0f) * half, true);
         g.setColour (col::gr); g.strokePath (hot, juce::PathStrokeType (5.0f));
     }
+    const float k = big ? scale : 1.0f;   // tick geometry
     g.setFont (sans (11.0f));
     for (const auto& t : s.ticks)
     {
-        g.setColour (t.hot ? col::gr : col::sub); g.drawLine ({ pt (t.pos, Rr + 4.0f), pt (t.pos, Rr + 9.0f) }, 1.5f);
-        const auto c = pt (t.pos, Rr - 15.0f);
+        g.setColour (t.hot ? col::gr : col::sub); g.drawLine ({ pt (t.pos, Rr + 4.0f * k), pt (t.pos, Rr + 9.0f * k) }, 1.5f);
+        const auto c = pt (t.pos, big ? Rr + 9.0f * k + 11.0f : Rr - 15.0f);
         g.drawText (t.label, juce::Rectangle<float> (c.x - 18.0f, c.y - 7.0f, 36.0f, 14.0f).toNearestInt(), juce::Justification::centred, false);
     }
     const auto tip = pt (juce::jlimit (0.0f, 1.0f, s.needle), Rr + 2.0f);
     g.setColour (juce::Colours::white); g.drawLine ({ pivot, tip }, 3.0f);
     g.fillEllipse (pivot.x - 6.0f, pivot.y - 6.0f, 12.0f, 12.0f);
     g.setColour (col::text); g.setFont (mono (22.0f, true));
-    g.drawText (s.valueText, juce::Rectangle<float> (area.toFloat().getX(), pivot.y + 12.0f, W, 30.0f).toNearestInt(), juce::Justification::centred, false);
+    g.drawText (s.valueText, juce::Rectangle<float> (area.toFloat().getX(), pivot.y + (big ? 10.0f : 12.0f), W, big ? 26.0f : 30.0f).toNearestInt(), juce::Justification::centred, false);
 }
 
 // ---- wrapped text with a real line height ---------------------------------------------------------------------------------------
