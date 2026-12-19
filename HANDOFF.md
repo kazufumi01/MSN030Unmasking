@@ -1,15 +1,16 @@
+- 2026-12-19 追記（Claude）：仕様ズレ二巡目。v0.1.4（+0.0.1 済）。MISSION を番号付き手順リスト（15px・操作名太字・最大4手順）に。ダイヤルを GAIN=中/FREQ・Q=小に統一。TRACK 時は JUDGE 欄に「TRACK では判定できません。DEMO に戻してください。」を常時表示（AUTO 切替後も同じ）。11px 未満の文字を解消、補助文字の透明度を引き上げ（4.5:1以上）。状態：ビルド（Mac ネイティブ）・test ALL OK・auval 合格・導入済み。共通部品は jpk-lab-core 0.1.19（JpkFlat.h: StepList / splitSteps / boldTerms、ArcKnob::setDialSize）。コミット・push 未実施。スクショ: ~/Developer/_design/out/msn*_final2_*.png。Windows 未確認。
 # HANDOFF — 作業の現在地（MSN030Unmasking）
 
 <!-- 受け取るAIはまずこのファイルと SPEC.md / DECISIONS.md を読むこと。
      作業を終えるAIは、下の「現在地」を更新してから離れること。 -->
 
 ## 現在地（手動/AI更新欄）
-- 最終更新：2026-12-17（Claude）
-- バージョン：0.1.2（0.1.2＝インスタンス名の文字化け修正）（参照スペクトラム追加。サイドチェイン／別インスタンス）／jpk-lab-core 0.1.12（EqCore.h・SpectrumAnalyzer.h は MSN040 のコミット 887ab66 に同梱されて push 済み。tools/test_eq は未コミット）
-- ビルド・確認：Mac（Intel）`./build.sh --native` 成功、AU/VST3 を ~/Library/Audio/Plug-Ins へ導入、auval 合格（aufx Ms30 Jpkl）。`test/run.sh` ALL OK（素通しビット一致、4ミッション×5スタイルで開始は不合格・答えは合格）。画面は `test/shots.sh` で確認。DAW 実機（サイドチェイン経路、別インスタンスの共有）・Windows は未確認。
-- 済んだこと：v0.1.1 参照スペクトラム（test T1b〜T1e 合格、導入・auval 合格）、core 追加、DSP、ミッション4件、スペクトラムとノード操作の画面、My Mix ガイド、SPEC/DECISIONS。
-- 次にやること：DAW 実機で耳の確認（かぶり帯域の妥当性・数値）、packaging（MSN040 を流用）、git 初期化・コミット・push・リリース（ユーザー確認後）。
-- 注意：コミット・push は未実施（毎回ユーザー確認）。ノブの周波数表示が「100.0」形式（kHz 省略表示は未対応）。
+- 最終更新：2026-12-19（Claude）
+- バージョン：0.1.7（+0.0.1 済。0.1.5=Role に Drum Bus (Loop) 追加、0.1.6=かぶり自動判定・アドバイス・インスタンス一覧、0.1.7=REF タブのリモート操作・APPLY/UNDO）。jpk-lab-core は 0.1.20（MyMix.h の Role 末尾に DrumBus。MSN030 の ThirdParty だけ反映、他製品は未同期）。
+- ビルド・確認：Mac universal ビルド成功、test ALL OK（T4a〜T4p 追加）、auval 合格、VST3/AU 導入済み。DAW 実機（Ableton で複数インスタンス）・Windows は未確認。コミット・push は未実施。
+- 済んだこと：Role に Drum Bus (Loop)（index 9）。My Mix で、リファレンス（サイドチェイン or 別インスタンス）とのかぶり帯域を自動判定（Source/Overlap.h：平滑化なし FFT の 1/3 oct 帯域エネルギー → 帯域ごとの「活動度」の同時性 min(A,B) を約4秒平均）。アドバイス表は Source/Advice.h（文言・適用先・dB を直せる）。3インスタンス以上は全組み合わせから上位3組を表示。参照メニューはインスタンス一覧（番号・Role・トラック名・サムネイル）。EQ パネルに THIS / REF タブ（別インスタンスの EQ を遠隔操作、オートメーション記録）、APPLY / UNDO。
+- 次にやること：DAW 実機で、(1) ホストがトラック名（updateTrackProperties）を渡すか (2) 実際の曲でかぶり判定としきい値（Overlap.h の定数）(3) REF 操作がオートメーションに記録されるか、を確認。ヘルプ文言の調整。コミット・push・リリースはユーザー確認後。
+- 注意：同一プロセス内のインスタンスだけが見える（別プロセスで動かすホストでは REF 不可。READOUT に「No other MSN030 in this process」）。サイドチェイン相手の Role は参照メニューの SIDE-CHAIN ROLE で指定。テストのスクショでは OS のポップアップを取れないため、Role メニュー画像は手描き合成。
 
 ## 作業ログ（自動スナップショット・直近3件保持）
 <!-- handoff.sh とライフサイクルフックがここを自動更新する。手で消さない。 -->

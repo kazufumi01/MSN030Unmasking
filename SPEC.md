@@ -26,3 +26,10 @@
 - 数値の上下ドラッグで増減。質感は LabTexture.h（案A）。
 ## 未実装・未確認
 お手本一致型（0.2 以降）、Windows、DAW 実機、耳での妥当性、packaging。
+
+## My Mix：かぶり判定・REF・APPLY（0.1.7）
+- REFERENCE（サイドチェイン or 同一プロセスの別 MSN030）を選ぶと、1/3 oct 帯域ごとの同時発音（約4秒平均）でかぶり帯域を自動判定。スペクトラムに既存と同じアンバー帯、READOUT に Overlap（Hz）と Overlap amount（%）。何も無ければ「None」。
+- GUIDE 欄に Role の組み合わせ × かぶり周波数の定型アドバイス（目安。Source/Advice.h）。APPLY で該当インスタンスの Peak バンドへ入力、UNDO で戻す。3 インスタンス以上は TOP OVERLAPS（上位3組、クリックで REF 選択）。
+- EQUALIZER に THIS / REF タブ。REF 中はダイヤルが相手の FREQ/GAIN/Q になり、パネルの縁がアンバー、相手の番号・Role・トラック名を大きく表示。相手が閉じる／Lessons になると THIS に戻る。
+- 同一プロセス内のみ。Lessons では出ない。
+
