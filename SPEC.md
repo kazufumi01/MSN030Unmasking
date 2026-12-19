@@ -1,6 +1,6 @@
 # SPEC — MSN030 Unmasking（Equalizer）
 
-設計の正本：Claude ドキュメント「MSN030 Unmasking 設計文書（案）」https://claude.ai/artifact/7eSkZQ5neymyPj9mA5Ta9F（12/17 に7項目承認）
+設計の正本：MSN030 Unmasking 設計文書（案）（12/17 に7項目承認）
 ## 識別
 - PRODUCT_NAME `MSN030 Unmasking`（UI 副題 Equalizer、日本語説明「トラック同士の周波数のかぶりを除く（解消する）EQ」）、PLUGIN_CODE `Ms30`、MANUFACTURER `Jpkl`、BUNDLE_ID `com.jpk.msn030`、フォルダ `MSN030Unmasking`
 - 対応：初級ノート6「空間EQ」。範囲外：HPF/LPF・ノッチ（MSN020）、ダイナミックEQ・ゲート・共振抑制（MSN025）

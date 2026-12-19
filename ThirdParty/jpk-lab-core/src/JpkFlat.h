@@ -87,11 +87,16 @@ inline juce::String boldTerms (const juce::String& s, juce::StringArray terms)
     for (const auto& term : t)
     {
         if (term.isEmpty()) continue;
-        for (int at = s.indexOf (0, term); at >= 0; at = s.indexOf (at + term.length(), term))
+        const int tl = term.length();
+        for (int from = 0;;)
         {
+            const int at = s.indexOf (from, term);
+            if (at < 0 || at + tl > s.length()) break;           // indexOf can report a truncated match at the very end of s
+            if (s.substring (at, at + tl) != term) { from = at + 1; continue; }
+            from = at + tl;
             bool free = true;
-            for (int k = at; k < at + term.length(); ++k) free = free && ! mark[(size_t) k];
-            if (free) for (int k = at; k < at + term.length(); ++k) mark[(size_t) k] = 1;
+            for (int k = at; k < at + tl; ++k) free = free && ! mark[(size_t) k];
+            if (free) for (int k = at; k < at + tl; ++k) mark[(size_t) k] = 1;
         }
     }
     juce::String out; bool in = false;

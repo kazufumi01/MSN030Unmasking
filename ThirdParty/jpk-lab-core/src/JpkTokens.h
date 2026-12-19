@@ -1,6 +1,6 @@
 // Copyright (c) Johan Plus Kei, Kazufumi Nishida
 #pragma once
-// JPK "Flat Instrument" design tokens (spec: ~/Developer/_design/jpk-component-spec-v1.md, sections 1 and 2).
+// JPK "Flat Instrument" design tokens (spec: jpk-component-spec-v1, sections 1 and 2).
 // Everything lives in jpk::flat so the older look (LabLookAndFeel.h, namespace ui) is untouched. Products 010-080 keep using the old look.
 #include <juce_graphics/juce_graphics.h>
 
