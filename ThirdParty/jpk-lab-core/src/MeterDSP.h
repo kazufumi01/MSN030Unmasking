@@ -85,7 +85,11 @@ struct TruePeak
     }
 };
 
-// VU: 2nd-order mechanical model, 300 ms to 99 %, ~1 % overshoot
+// VU: 2nd-order mechanical model, 300 ms to 99 %, ~1 % overshoot.
+// Calibration (jpk-lab-core 0.1.21): the needle follows the full-wave rectified average, scaled so that a sine reads its RMS
+// (like a real VU: 0 VU = reference level as sine RMS, e.g. -18 dBFS RMS = -15 dBFS peak). One constant: kVuDrive.
+// (0.1.20 and earlier used pi/2, i.e. the sine PEAK = 0 VU, which read +3.01 dB high against a hardware VU.)
+constexpr double kVuDrive = 1.57079632679 / 1.41421356237;   // (pi/2) / sqrt(2) = 1.1107207
 struct VU
 {
     double x = 0, v = 0, dt = 1.0 / 48000.0;
@@ -94,7 +98,7 @@ struct VU
     inline void process (double in)
     {
         const double W = 13.2, z = 0.8;
-        const double drive = std::abs (in) * 1.57079632679;
+        const double drive = std::abs (in) * kVuDrive;
         v += (W * W * (drive - x) - 2.0 * z * W * v) * dt;
         x += v * dt;
     }

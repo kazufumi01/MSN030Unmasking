@@ -1,3 +1,4 @@
 jpk-lab-core 0.1.20 (vendored copy)
 このフォルダは jpk-lab-core からの同期です。ここで直接編集しないでください。
 JpkFlat.h は jpk-lab-core 0.1.22 の boldTerms 修正だけを個別に適用済み（ファイル全体の同期ではない）。
+MeterDSP.h は jpk-lab-core 0.1.22 から個別コピー（VU -3 dB補正 kVuDrive。他は上の版のまま）。
