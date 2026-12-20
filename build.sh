@@ -18,3 +18,6 @@ cmake --build build --config Release -j$(sysctl -n hw.ncpu)
 for b in build/MSN030Unmasking_artefacts/Release/VST3/*.vst3 build/MSN030Unmasking_artefacts/Release/AU/*.component; do
   [ -e "$b" ] && codesign --force --deep -s - "$b"
 done
+# standalone は未署名だと TCC が InvalidCode と判定しマイク許可が出ない。ad-hoc 署名する
+for a in build/*_artefacts/Release/Standalone/*.app; do [ -e "$a" ] && codesign --force --deep -s - "$a"; done
+exit 0

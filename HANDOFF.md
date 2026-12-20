@@ -7,6 +7,7 @@
      作業を終えるAIは、下の「現在地」を更新してから離れること。 -->
 
 ## 現在地（手動/AI更新欄）
+- 2026-12-20 追記（Claude）：v0.1.13（+0.0.1 済）。スタンドアローンでマイク入力が効かない問題の対策：CMake に MICROPHONE_PERMISSION_ENABLED/TEXT を追加、build.sh でスタンドアローンを ad-hoc 署名（未署名だと TCC が InvalidCode と判定し許可が出ない。MSN010 で解決を実機確認済み）。Mac ネイティブビルド・auval 合格・導入済み。この製品のスタンドアローンの実機入力は未確認。未コミット・push しない。
 - 2026-12-20 追記：0.1.12（+0.0.1 済）。JpkFlat.h の boldTerms のヒープ破壊（範囲外書き込み）を修正（jpk-lab-core 0.1.22 と同じ最小パッチ。JpkFlat.h の他の差分は未同期）。ビルド・auval（Ms30）合格・導入済み、ProcTest／UiTest ALL OK。DAW 実機は未確認。
 - 最終更新：2026-12-19 20:50
 - 0.1.11（+0.0.1 済）：VU 針下の数値だけをピークホールドに変更（Source/VuHold.h。上昇は即時、1.5 秒保持後に 10 dB/s で下降、表示更新は約10 Hz、針の値を下回らない）。UiTest V1〜V7 追加、ProcTest/UiTest ALL OK、auval 合格、Mac 導入済み（0.1.11）。Ableton 実機未確認。
