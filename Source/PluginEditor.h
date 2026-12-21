@@ -13,7 +13,19 @@ class SpectrumView : public juce::Component
 public:
     explicit SpectrumView (UnmaskingProcessor& p) : proc (p) {}
     void paint (juce::Graphics&) override;
-    void update (const UnmaskingProcessor::Reading& r, bool showOverlap_) { reading = r; showOverlap = showOverlap_; repaint(); }
+    void update (const UnmaskingProcessor::Reading& r, bool showOverlap_)   // once per GUI frame
+    {
+        reading = r; showOverlap = showOverlap_;
+        if (r.seq != lastSeq) { lastSeq = r.seq; staleTicks = 0; } else ++staleTicks;
+        const bool stopped = staleTicks > 8;   // the host no longer calls us: let the curves fall
+        auto run = [stopped] (jpk::SpecBallistics& b, std::array<float, UnmaskingProcessor::kPts> v)
+        {
+            if (stopped) v.fill (-200.0f);
+            b.step (v.data(), UnmaskingProcessor::kPts, kSpecLo - 3.0f);
+        };
+        run (balA, r.a); run (balBd, r.bd); run (balBw, r.bw);
+        repaint();
+    }
     void setLocked (bool l) { locked = l; repaint(); }
     /** OTHER tab: draw (and let the user drag) the EQ of another instance, in amber. Off: back to this track's EQ only. */
     void setOther (bool on, const UnmaskingProcessor::EqValues& v = {}, int slot = -1, uint32_t gen = 0);
@@ -33,6 +45,8 @@ private:
     float xOfHz (double hz) const { return plot.getX() + plot.getWidth() * (float) (std::log (hz / 20.0) / std::log (1000.0)); }
     double hzOfX (float x) const { return 20.0 * std::pow (1000.0, (double) ((x - plot.getX()) / plot.getWidth())); }
     float yOfEq (float db) const { return plot.getCentreY() - plot.getHeight() * 0.5f * db / kEqRange; }
+    jpk::SpecBallistics balA, balBd, balBw;
+    uint32_t lastSeq = 0; int staleTicks = 0;
     float yOfSpec (float db) const { return plot.getBottom() - plot.getHeight() * juce::jlimit (0.0f, 1.0f, (db - kSpecLo) / (kSpecHi - kSpecLo)); }
     int nodeAt (juce::Point<float>) const;
     void setBand (int b, double hz, float gainDb);

@@ -100,14 +100,15 @@ void SpectrumView::paint (juce::Graphics& g)
     g.setColour (col::sub); g.setFont (caps (11.0f, 0.08f));
     g.drawText ("EQ dB", juce::Rectangle<float> (plot.getRight() - 14.0f, plot.getY() - 24.0f, 48.0f, 14.0f).toNearestInt(), juce::Justification::centredLeft, false);
 
-    auto curve = [&] (const std::array<float, UnmaskingProcessor::kPts>& v, bool closed, juce::Path& p)
+    auto curve = [&] (const jpk::SpecBallistics& v, bool closed, juce::Path& p)
     {
-        for (int i = 0; i < UnmaskingProcessor::kPts; ++i)
-        {
-            const float x = xOfHz (jpk::SpectrumAnalyzer::pointFreq (i)), y = yOfSpec (v[(size_t) i]);
-            if (i == 0) { if (closed) { p.startNewSubPath (x, plot.getBottom()); p.lineTo (x, y); } else p.startNewSubPath (x, y); } else p.lineTo (x, y);
-        }
-        if (closed) { p.lineTo (xOfHz (jpk::SpectrumAnalyzer::pointFreq (UnmaskingProcessor::kPts - 1)), plot.getBottom()); p.closeSubPath(); }
+        constexpr int n = UnmaskingProcessor::kPts;
+        if (v.size() != n) return;
+        float xs[n], ys[n];
+        for (int i = 0; i < n; ++i) { xs[i] = xOfHz (jpk::SpectrumAnalyzer::pointFreq (i)); ys[i] = yOfSpec (v[i]); }
+        if (closed) { p.startNewSubPath (xs[0], plot.getBottom()); p.lineTo (xs[0], ys[0]); } else p.startNewSubPath (xs[0], ys[0]);
+        jpk::smoothCurveTo (p, xs, ys, n);
+        if (closed) { p.lineTo (xs[n - 1], plot.getBottom()); p.closeSubPath(); }
     };
     {
         juce::Graphics::ScopedSaveState ss (g); g.reduceClipRegion (plot.toNearestInt());
@@ -132,14 +133,14 @@ void SpectrumView::paint (juce::Graphics& g)
             }
         if (reading.hasA)
         {
-            juce::Path fa; curve (reading.a, true, fa); g.setColour (col::sub.withAlpha (0.18f)); g.fillPath (fa);
-            juce::Path la; curve (reading.a, false, la); g.setColour (col::sub); g.strokePath (la, juce::PathStrokeType (1.5f));
+            juce::Path fa; curve (balA, true, fa); g.setColour (col::sub.withAlpha (0.18f)); g.fillPath (fa);
+            juce::Path la; curve (balA, false, la); g.setColour (col::sub); g.strokePath (la, juce::PathStrokeType (1.5f));
         }
-        juce::Path lb; curve (reading.bd, false, lb);
+        juce::Path lb; curve (balBd, false, lb);
         juce::Path dash; const float pat[] { 4.0f, 3.0f }; juce::PathStrokeType (1.2f).createDashedStroke (dash, lb, pat, 2);
         g.setColour (col::text.withAlpha (0.6f)); g.fillPath (dash);
-        juce::Path fw; curve (reading.bw, true, fw); g.setColour (col::data.withAlpha (0.22f)); g.fillPath (fw);
-        juce::Path lw; curve (reading.bw, false, lw); g.setColour (col::data); g.strokePath (lw, juce::PathStrokeType (1.8f));
+        juce::Path fw; curve (balBw, true, fw); g.setColour (col::data.withAlpha (0.22f)); g.fillPath (fw);
+        juce::Path lw; curve (balBw, false, lw); g.setColour (col::data); g.strokePath (lw, juce::PathStrokeType (1.8f));
 
         const auto ep = proc.effectiveParams(); const double fs = proc.sampleRateNow();
         juce::Path eq; bool first = true;

@@ -110,6 +110,7 @@ jpk::eq::Params UnmaskingProcessor::effectiveParams() const
 
 void UnmaskingProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    for (auto* v : { &vuOutL, &vuOutR, &vuInL, &vuInR }) v->prepare (sampleRate);
     sr = sampleRate;
     core = std::make_unique<jpk::eq::Core> (sr);
     core->set (effectiveParams());
@@ -118,11 +119,12 @@ void UnmaskingProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     inBuf.setSize (2, n); outBuf.setSize (2, n); aBuf.setSize (2, n); bBuf.setSize (2, n);
     monoA.assign ((size_t) n, 0.0f); monoBd = monoA; monoBw = monoA;
     for (auto* a : { &anA, &anBd, &anBw }) a->prepare (sr, 0.5);
+    for (auto* a : { &dsA, &dsBd, &dsBw }) a->prepare (sr, 12);
     anAf.prepare (sr); anBf.prepare (sr);   // not smoothed: a kick and a bass that take turns must not blur into one
     synth.prepare (sr); synth.setVariation (getStyle());
     computeCollisions();
     synth.setVariation (getStyle()); synth.resetPosition();
-    msIn = msOut = msVu = msVuIn = msInSlow = msOutSlow = 0.0;
+    msIn = msOut = msInSlow = msOutSlow = 0.0;
     fade = 0.0f; bypassUsed = false; sinceReading = 0;
     unm_diag::event (slotIdx, "prepareToPlay  " + juce::String (sampleRate, 0) + " Hz  block " + juce::String (samplesPerBlock));
 }
@@ -203,7 +205,7 @@ void UnmaskingProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             {
                 const float* s0 = buffer.getReadPointer (c0); const float* s1 = buffer.getReadPointer (std::min (buffer.getNumChannels() - 1, c0 + (nsc > 1 ? 1 : 0)));
                 for (int i = 0; i < n; ++i) monoA[(size_t) i] = 0.5f * (s0[i] + s1[i]);
-                anA.push (monoA.data(), n); anAf.push (monoA.data(), n); scActive = true;
+                anA.push (monoA.data(), n); dsA.push (monoA.data(), n); anAf.push (monoA.data(), n); scActive = true;
             }
         }
     }
@@ -216,8 +218,9 @@ void UnmaskingProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     if (! bypass) { core->set (effectiveParams()); core->process (wet.getWritePointer (0), wet.getWritePointer (1), n); }
     auto* wl = wet.getReadPointer (0); auto* wr = wet.getReadPointer (1);
     for (int i = 0; i < n; ++i) monoBw[(size_t) i] = 0.5f * (wl[i] + wr[i]);
-    if (lessons) { auto* al = aBuf.getReadPointer (0); auto* ar = aBuf.getReadPointer (1); for (int i = 0; i < n; ++i) monoA[(size_t) i] = 0.5f * (al[i] + ar[i]); anA.push (monoA.data(), n); }
+    if (lessons) { auto* al = aBuf.getReadPointer (0); auto* ar = aBuf.getReadPointer (1); for (int i = 0; i < n; ++i) monoA[(size_t) i] = 0.5f * (al[i] + ar[i]); anA.push (monoA.data(), n); dsA.push (monoA.data(), n); }
     anBd.push (monoBd.data(), n); anBw.push (monoBw.data(), n);
+    dsBd.push (monoBd.data(), n); dsBw.push (monoBw.data(), n);
     if (! lessons) anBf.push (monoBd.data(), n);
     for (int c = 0; c < 2; ++c) outBuf.addFrom (c, 0, aBuf, c, 0, n);
 
@@ -238,22 +241,41 @@ void UnmaskingProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 void UnmaskingProcessor::pushLevels (int n)
 {
     auto* il = inBuf.getReadPointer (0); auto* ir = inBuf.getReadPointer (1); auto* ol = outBuf.getReadPointer (0); auto* orr = outBuf.getReadPointer (1);
-    const double kSlow = 1.0 - std::exp (-1.0 / (0.300 * sr)), kVu = 1.0 - std::exp (-1.0 / (0.065 * sr)), kAvg = 1.0 - std::exp (-1.0 / (2.0 * sr));
+    const double kSlow = 1.0 - std::exp (-1.0 / (0.300 * sr)), kAvg = 1.0 - std::exp (-1.0 / (2.0 * sr));
     for (int i = 0; i < n; ++i)
     {
         const double pi = 0.5 * ((double) il[i] * il[i] + (double) ir[i] * ir[i]), po = 0.5 * ((double) ol[i] * ol[i] + (double) orr[i] * orr[i]);
-        msIn += (pi - msIn) * kSlow; msOut += (po - msOut) * kSlow; msVu += (po - msVu) * kVu; msVuIn += (pi - msVuIn) * kVu;
+        msIn += (pi - msIn) * kSlow; msOut += (po - msOut) * kSlow;
+        vuInL.process (il[i]); vuInR.process (ir[i]); vuOutL.process (ol[i]); vuOutR.process (orr[i]);
         msInSlow += (pi - msInSlow) * kAvg; msOutSlow += (po - msOutSlow) * kAvg;
     }
     auto toDb = [] (double ms) { return ms > 1.0e-9 ? (float) (10.0 * std::log10 (ms)) : -90.0f; };
-    inRms.store (toDb (msIn)); outRms.store (toDb (msOut)); vuLevel.store (toDb (msVu)); vuInLevel.store (toDb (msVuIn));
+    inRms.store (toDb (msIn)); outRms.store (toDb (msOut)); 
+    auto vuDbOf = [] (const meter::VU& l, const meter::VU& r)
+    {
+        const double a = std::sqrt (0.5 * (l.value() * l.value() + r.value() * r.value()));
+        return a > 3.2e-5 ? (float) (20.0 * std::log10 (a)) : -90.0f;
+    };
+    vuLevel.store (vuDbOf (vuOutL, vuOutR)); vuInLevel.store (vuDbOf (vuInL, vuInR));
 }
 
 // every 50 ms (audio thread): spectra for the display and the two numbers the judging needs
 void UnmaskingProcessor::publish()
 {
     Reading r;
-    anA.points (r.a); anBd.points (r.bd); anBw.points (r.bw);
+    r.seq = ++readingSeq;
+    {   // display points: same 1/6-octave band energy scale as before, from the fast display analysers
+        const double half = std::pow (2.0, 1.0 / 12.0);
+        auto points = [half] (const jpk::DisplaySpectrum& d, std::array<float, kPts>& out)
+        {
+            for (int i = 0; i < kPts; ++i)
+            {
+                const double f = jpk::SpectrumAnalyzer::pointFreq (i);
+                out[(size_t) i] = (float) jpk::SpectrumAnalyzer::toDb (d.meanPower (f, half) * f * (half - 1.0 / half) / d.binHz());
+            }
+        };
+        points (dsA, r.a); points (dsBd, r.bd); points (dsBw, r.bw);
+    }
     const bool lessons = ! isMyMix();
     r.hasA = lessons;
     r.levelDiffDb = (msInSlow > 1.0e-9 && msOutSlow > 1.0e-9) ? (float) (10.0 * std::log10 (msOutSlow / msInSlow)) : 0.0f;
@@ -374,6 +396,7 @@ void UnmaskingProcessor::renderDemo (int n)
     {
         synth.setVariation (styleA.load()); synth.resetPosition(); fade = 0.0f;
         for (auto* a : { &anA, &anBd, &anBw }) a->reset();
+        for (auto* a : { &dsA, &dsBd, &dsBw }) a->reset();
         anAf.reset(); anBf.reset();
         msIn = msOut = msInSlow = msOutSlow = 0.0; lm.reset();
     }

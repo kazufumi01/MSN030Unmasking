@@ -1,8 +1,10 @@
 // Copyright (c) Johan Plus Kei, Kazufumi Nishida
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "MeterDSP.h"
 #include "EqCore.h"
 #include "SpectrumAnalyzer.h"
+#include "SpectrumDisplay.h"
 #include "LevelMatch.h"
 #include "LabMission.h"
 #include "MyMix.h"
@@ -155,6 +157,7 @@ public:
         float offBandDb = 0.0f;        // largest change of B outside the overlap
         float levelDiffDb = 0.0f;      // out − in (RMS, slow)
         std::array<float, kPts> a {}, bd {}, bw {};
+        uint32_t seq = 0;            // grows with every published reading; stands still when the host stops calling us
         bool hasA = false;
         int refKind = 0;               // My Mix: 0 none, 1 side-chain, 2 another instance
         int refState = 0;              // another instance: 0 not chosen, 1 live, 2 chosen but silent / not processing (last spectrum is kept), 3 gone (closed or replaced)
@@ -238,8 +241,11 @@ private:
     mutable juce::SpinLock readLock;
     Reading lastReading;
     std::atomic<float> inRms { -90.0f }, outRms { -90.0f }, vuLevel { -90.0f }, vuInLevel { -90.0f };
-    double msIn = 0.0, msOut = 0.0, msVu = 0.0, msVuIn = 0.0, msInSlow = 0.0, msOutSlow = 0.0;
+    double msIn = 0.0, msOut = 0.0, msInSlow = 0.0, msOutSlow = 0.0;
+    meter::VU vuOutL, vuOutR, vuInL, vuInR;   // needle: 300 ms mechanical VU model (MeterDSP)
     jpk::SpectrumAnalyzer anA, anBd, anBw;
+    jpk::DisplaySpectrum dsA, dsBd, dsBw;   // drawing only; judging reads anA / anBd / anBw
+    uint32_t readingSeq = 0;
     std::vector<float> monoA, monoBd, monoBw;
     StemSynth synth;
     std::array<std::array<Span, 4>, StemSynth::kNumVariations> collisions {};

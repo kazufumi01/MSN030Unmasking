@@ -7,6 +7,7 @@
      作業を終えるAIは、下の「現在地」を更新してから離れること。 -->
 
 ## 現在地（手動/AI更新欄）
+- 2026-12-21 追記：版は CMakeLists.txt（+0.0.1 済）。表示用スペアナを判定用と分離（判定は不変）。VU を 300 ms 型に。 ユーザー承認で commit・push・Release。DAW 実機と Windows 実機は未確認。
 - 2026-12-20 追記（Claude）：v0.1.13（+0.0.1 済）。スタンドアローンでマイク入力が効かない問題の対策：CMake に MICROPHONE_PERMISSION_ENABLED/TEXT を追加、build.sh でスタンドアローンを ad-hoc 署名（未署名だと TCC が InvalidCode と判定し許可が出ない。MSN010 で解決を実機確認済み）。Mac ネイティブビルド・auval 合格・導入済み。この製品のスタンドアローンの実機入力は未確認。未コミット・push しない。
 - 2026-12-20 追記：0.1.12（+0.0.1 済）。JpkFlat.h の boldTerms のヒープ破壊（範囲外書き込み）を修正（jpk-lab-core 0.1.22 と同じ最小パッチ。JpkFlat.h の他の差分は未同期）。ビルド・auval（Ms30）合格・導入済み、ProcTest／UiTest ALL OK。DAW 実機は未確認。
 - 最終更新：2026-12-19 20:50
